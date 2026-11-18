@@ -617,6 +617,7 @@ public final class ClassFileScanner {
     private static boolean scanUtf8ForDeobfHazard(byte[] buf, int off, int len, Utf8ByteSet changedClasses) {
         boolean hasL = false;
         boolean hasSemi = false;
+        boolean hasDot = false;
         int end = off + len;
         for (int i = off; i < end; i++) {
             byte b = buf[i];
@@ -627,10 +628,15 @@ public final class ClassFileScanner {
                 hasL = true;
             } else if (b == ';') {
                 hasSemi = true;
+            } else if (b == '.') {
+                hasDot = true;
             }
         }
         if (!hasL || !hasSemi || changedClasses.isEmpty()) {
             return false;
+        }
+        if (hasDot) {
+            return scanDotSignatureHazard(buf, off, end, changedClasses);
         }
         int i = off;
         while (i < end) {
@@ -665,6 +671,101 @@ public final class ClassFileScanner {
                 }
             }
             i++;
+        }
+        return false;
+    }
+
+    /**
+     * Exact zero-false-skip check for UTF-8 entries containing {@code L}, {@code .}, and {@code ;}.
+     * Parses JVMS ClassTypeSignature tokens ({@code Lpkg/Outer<...>.Inner;}) tracking {@code <...>} depth
+     * and checks compound {@code $}-joined inner names against {@code changedClasses}.
+     */
+    private static boolean scanDotSignatureHazard(byte[] buf, int off, int end, Utf8ByteSet changedClasses) {
+        byte[] compound = null;
+        int i = off;
+        while (i < end) {
+            if (buf[i] != 'L') {
+                i++;
+                continue;
+            }
+            int start = i + 1;
+            int p = start;
+            int depth = 0;
+            int segStart = start;
+            int firstAngle = -1;
+            int compLen = 0;
+            boolean seenDot = false;
+            boolean valid = false;
+
+            while (p < end) {
+                byte ch = buf[p];
+                if ((ch & 0xFF) < 33) {
+                    break;
+                }
+                if (depth > 0) {
+                    if (ch == '<') {
+                        depth++;
+                    } else if (ch == '>') {
+                        depth--;
+                    }
+                    p++;
+                    continue;
+                }
+                if (ch == '<' || ch == '.' || ch == ';') {
+                    if (ch == '<' && segStart < 0) {
+                        break;
+                    }
+                    if (segStart >= 0) {
+                        if (p == segStart) {
+                            break;
+                        }
+                        int segLen = p - segStart;
+                        if (!seenDot) {
+                            if (changedClasses.containsTypeOrOuterPrefix(buf, segStart, segLen)) {
+                                return true;
+                            }
+                            if (ch != ';') {
+                                if (compound == null || segLen > compound.length) {
+                                    compound = new byte[Math.max(64, end - start)];
+                                }
+                                System.arraycopy(buf, segStart, compound, 0, segLen);
+                                compLen = segLen;
+                            }
+                        } else {
+                            int need = compLen + 1 + segLen;
+                            if (compound == null) {
+                                compound = new byte[Math.max(64, end - start)];
+                            } else if (need > compound.length) {
+                                compound = Arrays.copyOf(compound, Math.max(compound.length * 2, need));
+                            }
+                            compound[compLen++] = '$';
+                            System.arraycopy(buf, segStart, compound, compLen, segLen);
+                            compLen += segLen;
+                            if (changedClasses.containsTypeOrOuterPrefix(compound, 0, compLen)) {
+                                return true;
+                            }
+                        }
+                    }
+                    if (ch == '<') {
+                        if (firstAngle < 0) {
+                            firstAngle = p;
+                        }
+                        segStart = -1;
+                        depth = 1;
+                    } else if (ch == '.') {
+                        seenDot = true;
+                        segStart = p + 1;
+                    } else {
+                        valid = true;
+                        break;
+                    }
+                } else if (segStart < 0) {
+                    break;
+                }
+                p++;
+            }
+
+            i = valid ? (firstAngle >= 0 ? firstAngle : p) + 1 : i + 1;
         }
         return false;
     }

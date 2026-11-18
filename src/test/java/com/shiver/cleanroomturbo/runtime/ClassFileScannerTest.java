@@ -4,12 +4,92 @@ import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.commons.ClassRemapper;
+import org.objectweb.asm.commons.Remapper;
 
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClassFileScannerTest implements Opcodes {
+
+    @Test
+    void innerClassSignaturesKeepAsmRemapping() {
+        String[] signatures = {
+                "<T:La.Inner;>Ljava/lang/Object;",
+                "<T:La.Inner.Deep;>Ljava/lang/Object;",
+                "<T:La<Ljava/lang/String;>.Inner;>Ljava/lang/Object;",
+                "<T:Louter/Owner<Ljava/lang/String;>.Inner;>Ljava/lang/Object;",
+                "<T:La,b.Inner;>Ljava/lang/Object;",
+                "<T:La=b.Inner;>Ljava/lang/Object;",
+                "<T:La(b.Inner;>Ljava/lang/Object;",
+                "<T:Ljava/util/List<La,b.Inner;>;>Ljava/lang/Object;"
+        };
+        var mappings = java.util.Map.of(
+                "a", "net/minecraft/Outer",
+                "outer/Owner$Inner", "net/minecraft/Owner$Renamed",
+                "a,b", "mapped/CommaOuter",
+                "a=b", "mapped/EqualsOuter",
+                "a(b", "mapped/ParenOuter");
+        DeobfRuntimeHelper.onSetup(null, mappings, java.util.Map.of(), java.util.Map.of(),
+                java.util.Map.of(), java.util.Map.of());
+        for (String signature : signatures) {
+            ClassWriter source = new ClassWriter(0);
+            source.visit(V21, ACC_PUBLIC, "demo/Generic", signature, "java/lang/Object", null);
+            source.visitEnd();
+            byte[] original = source.toByteArray();
+            // 以 ASM 的实际重映射结果为依据，确保快速扫描不能跳过这些签名。
+            ClassWriter output = new ClassWriter(0);
+            new org.objectweb.asm.ClassReader(original).accept(new ClassRemapper(output, new Remapper(ASM9) {
+                @Override
+                public String map(String name) {
+                    return mappings.getOrDefault(name, name);
+                }
+            }), 0);
+            var remapped = new org.objectweb.asm.tree.ClassNode();
+            new org.objectweb.asm.ClassReader(output.toByteArray()).accept(remapped, 0);
+            assertNotEquals(signature, remapped.signature);
+            assertFalse(ClassFileScanner.canProveUnmapped(original,
+                    ClassFileScanner.Utf8ByteSet.fromStrings(mappings.keySet()),
+                    ClassFileScanner.Utf8ByteSet.EMPTY), signature);
+            assertFalse(DeobfRuntimeHelper.canSkipDeobf("demo.Generic", original, false), signature);
+        }
+
+        // Nested mapped signatures + multi-level inner classes stay conservative
+        String[] extraUnsafe = {
+                "<T:Ljava/util/List<Louter/Owner<Ljava/lang/String;>.Inner;>;>Ljava/lang/Object;",
+                "<T:Lcom/example/Outer<La;>.Inner<Ljava/lang/String;>.Deep;>Ljava/lang/Object;"
+        };
+        ClassFileScanner.Utf8ByteSet changedSet = ClassFileScanner.Utf8ByteSet.fromStrings(mappings.keySet());
+        for (String sig : extraUnsafe) {
+            ClassWriter cw = new ClassWriter(0);
+            cw.visit(V21, ACC_PUBLIC, "demo/ExtraUnsafe", sig, "java/lang/Object", null);
+            cw.visitEnd();
+            assertFalse(ClassFileScanner.canProveUnmapped(cw.toByteArray(), changedSet, ClassFileScanner.Utf8ByteSet.EMPTY), sig);
+        }
+
+        // Unmapped dot generic signatures (fastutil spliterators) + log strings with L/./; still fast-skip cleanly
+        String[] safeDotUtf8s = {
+                "Lit/unimi/dsi/fastutil/chars/Char2ObjectArrayMap<TV;>.EntrySet.EntrySetSpliterator;",
+                "Lit/unimi/dsi/fastutil/ints/Int2ObjectOpenHashMap<TV;>.MapSpliterator<TConsumerType;TSplitType;>;"
+        };
+        for (String safeSig : safeDotUtf8s) {
+            ClassWriter cw = new ClassWriter(0);
+            cw.visit(V21, ACC_PUBLIC, "demo/SafeFastutil", safeSig, "java/lang/Object", null);
+            cw.visitEnd();
+            byte[] b = cw.toByteArray();
+            assertTrue(ClassFileScanner.canProveUnmapped(b, changedSet, ClassFileScanner.Utf8ByteSet.EMPTY), safeSig);
+            assertTrue(DeobfRuntimeHelper.canSkipDeobf("demo.SafeFastutil", b, false), safeSig);
+        }
+        ClassWriter logStrCw = new ClassWriter(0);
+        logStrCw.visit(V21, ACC_PUBLIC, "demo/LogHolder", null, "java/lang/Object", null);
+        logStrCw.visitField(ACC_PUBLIC | ACC_STATIC | ACC_FINAL, "MSG", "Ljava/lang/String;", null,
+                "LOD bias via buffer glTexEnv is not supported; use glTexParameterf(a.b);").visitEnd();
+        logStrCw.visitEnd();
+        byte[] logBytes = logStrCw.toByteArray();
+        assertTrue(ClassFileScanner.canProveUnmapped(logBytes, changedSet, ClassFileScanner.Utf8ByteSet.EMPTY));
+        assertTrue(DeobfRuntimeHelper.canSkipDeobf("demo.LogHolder", logBytes, false));
+    }
 
     @Test
     void scansSuperInterfacesMinecraftAndObfuscationAccurately() {

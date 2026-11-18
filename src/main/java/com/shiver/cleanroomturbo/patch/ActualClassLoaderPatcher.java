@@ -739,57 +739,32 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
                 new String[]{"java/io/IOException"});
         mv.visitCode();
         mv.visitVarInsn(ALOAD, 0);
-        mv.visitVarInsn(ALOAD, 1);
-        mv.visitMethodInsn(INVOKESTATIC, INDEX_CLASS, "findResourcesList",
-                "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/util/List;", false);
-        mv.visitVarInsn(ASTORE, 2);
-
-        mv.visitVarInsn(ALOAD, 0);
         mv.visitMethodInsn(INVOKESTATIC, INDEX_CLASS, "forLoader",
                 "(Ljava/lang/ClassLoader;)L" + INDEX_CLASS + ";", false);
         mv.visitInsn(DUP);
-        Label fastEnum = new Label();
-        mv.visitJumpInsn(IFNULL, fastEnum);
+        Label noIndex = new Label();
+        mv.visitJumpInsn(IFNULL, noIndex);
         mv.visitMethodInsn(INVOKEVIRTUAL, INDEX_CLASS, "hasFallbackUrls", "()Z", false);
-        Label fallbackLoop = new Label();
-        mv.visitJumpInsn(IFNE, fallbackLoop);
+        Label fallback = new Label();
+        mv.visitJumpInsn(IFNE, fallback);
 
-        mv.visitVarInsn(ALOAD, 2);
+        mv.visitVarInsn(ALOAD, 0);
+        mv.visitVarInsn(ALOAD, 1);
+        mv.visitMethodInsn(INVOKESTATIC, INDEX_CLASS, "findResourcesList",
+                "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/util/List;", false);
         mv.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "enumeration",
                 "(Ljava/util/Collection;)Ljava/util/Enumeration;", false);
         mv.visitInsn(ARETURN);
 
-        mv.visitLabel(fastEnum);
+        mv.visitLabel(noIndex);
         mv.visitInsn(POP);
-        mv.visitLabel(fallbackLoop);
-        mv.visitTypeInsn(NEW, "java/util/ArrayList");
-        mv.visitInsn(DUP);
-        mv.visitVarInsn(ALOAD, 2);
-        mv.visitMethodInsn(INVOKESPECIAL, "java/util/ArrayList", "<init>", "(Ljava/util/Collection;)V", false);
-        mv.visitVarInsn(ASTORE, 3);
+        mv.visitLabel(fallback);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitVarInsn(ALOAD, 1);
         mv.visitMethodInsn(INVOKESPECIAL, "java/net/URLClassLoader", "findResources",
                 "(Ljava/lang/String;)Ljava/util/Enumeration;", false);
-        mv.visitVarInsn(ASTORE, 4);
-        Label loop = new Label();
-        Label done = new Label();
-        mv.visitLabel(loop);
-        mv.visitVarInsn(ALOAD, 4);
-        mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Enumeration", "hasMoreElements", "()Z", true);
-        mv.visitJumpInsn(IFEQ, done);
-        mv.visitVarInsn(ALOAD, 3);
-        mv.visitVarInsn(ALOAD, 4);
-        mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Enumeration", "nextElement", "()Ljava/lang/Object;", true);
-        mv.visitMethodInsn(INVOKEINTERFACE, "java/util/List", "add", "(Ljava/lang/Object;)Z", true);
-        mv.visitInsn(POP);
-        mv.visitJumpInsn(GOTO, loop);
-        mv.visitLabel(done);
-        mv.visitVarInsn(ALOAD, 3);
-        mv.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "enumeration",
-                "(Ljava/util/Collection;)Ljava/util/Enumeration;", false);
         mv.visitInsn(ARETURN);
-        mv.visitMaxs(3, 5);
+        mv.visitMaxs(2, 2);
         mv.visitEnd();
     }
 }
