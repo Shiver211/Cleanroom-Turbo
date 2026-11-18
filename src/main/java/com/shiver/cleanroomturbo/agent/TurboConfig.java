@@ -1,0 +1,138 @@
+package com.shiver.cleanroomturbo.agent;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Runtime feature flags and logging helper configured from agent arguments and system properties.
+ */
+public final class TurboConfig {
+
+    private static volatile boolean debug = Boolean.getBoolean("cleanroomturbo.debug");
+    private static volatile boolean classloader = getBoolProp("cleanroomturbo.classloader", true);
+    private static volatile boolean cleanmix = getBoolProp("cleanroomturbo.cleanmix", true);
+    private static volatile boolean deobf = getBoolProp("cleanroomturbo.deobf", true);
+    private static volatile boolean transformers = getBoolProp("cleanroomturbo.transformers", true);
+    private static volatile boolean discoverer = getBoolProp("cleanroomturbo.discoverer", true);
+    private static volatile int discovererThreads = getIntProp("cleanroomturbo.discovererThreads",
+            Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors())));
+
+    private TurboConfig() {
+    }
+
+    static void initFromAgentArgs(String agentArgs) {
+        if (agentArgs == null || agentArgs.isBlank()) {
+            return;
+        }
+        Map<String, String> parsed = parseArgs(agentArgs);
+        if (parsed.containsKey("debug")) {
+            debug = Boolean.parseBoolean(parsed.get("debug"));
+        }
+        if (parsed.containsKey("classloader")) {
+            classloader = Boolean.parseBoolean(parsed.get("classloader"));
+        }
+        if (parsed.containsKey("cleanmix")) {
+            cleanmix = Boolean.parseBoolean(parsed.get("cleanmix"));
+        }
+        if (parsed.containsKey("deobf")) {
+            deobf = Boolean.parseBoolean(parsed.get("deobf"));
+        }
+        if (parsed.containsKey("transformers")) {
+            transformers = Boolean.parseBoolean(parsed.get("transformers"));
+        }
+        if (parsed.containsKey("discoverer")) {
+            discoverer = Boolean.parseBoolean(parsed.get("discoverer"));
+        }
+        if (parsed.containsKey("discovererThreads")) {
+            try {
+                int v = Integer.parseInt(parsed.get("discovererThreads"));
+                if (v >= 1) {
+                    discovererThreads = Math.min(32, v);
+                }
+            } catch (NumberFormatException ignored) {
+                warn("Ignoring invalid discovererThreads value: " + parsed.get("discovererThreads"));
+            }
+        }
+    }
+
+    private static Map<String, String> parseArgs(String agentArgs) {
+        if (agentArgs.indexOf('=') < 0) {
+            return Collections.emptyMap();
+        }
+        Map<String, String> map = new HashMap<>();
+        for (String part : agentArgs.split("[,;]")) {
+            int eq = part.indexOf('=');
+            if (eq > 0 && eq < part.length() - 1) {
+                map.put(part.substring(0, eq).trim(), part.substring(eq + 1).trim());
+            }
+        }
+        return map;
+    }
+
+    private static boolean getBoolProp(String key, boolean defaultValue) {
+        String val = System.getProperty(key);
+        return val == null ? defaultValue : Boolean.parseBoolean(val);
+    }
+
+    private static int getIntProp(String key, int defaultValue) {
+        String val = System.getProperty(key);
+        if (val == null) {
+            return defaultValue;
+        }
+        try {
+            return Math.max(1, Integer.parseInt(val));
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    public static boolean isDebug() {
+        return debug;
+    }
+
+    public static boolean isClassloaderEnabled() {
+        return classloader;
+    }
+
+    public static boolean isCleanmixEnabled() {
+        return cleanmix;
+    }
+
+    public static boolean isDeobfEnabled() {
+        return deobf;
+    }
+
+    public static boolean isTransformersEnabled() {
+        return transformers;
+    }
+
+    public static boolean isDiscovererEnabled() {
+        return discoverer;
+    }
+
+    public static int getDiscovererThreads() {
+        return discovererThreads;
+    }
+
+    public static void info(String msg) {
+        System.out.println("[CleanroomTurbo] " + msg);
+    }
+
+    public static void debugLog(String msg) {
+        if (debug) {
+            System.out.println("[CleanroomTurbo/DEBUG] " + msg);
+        }
+    }
+
+    public static void warn(String msg) {
+        System.err.println("[CleanroomTurbo/WARN] " + msg);
+    }
+
+    public static void warn(String msg, Throwable t) {
+        System.err.println("[CleanroomTurbo/WARN] " + msg + ": " + t);
+        if (debug) {
+            t.printStackTrace(System.err);
+        }
+    }
+}

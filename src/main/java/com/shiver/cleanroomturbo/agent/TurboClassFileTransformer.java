@@ -1,0 +1,102 @@
+package com.shiver.cleanroomturbo.agent;
+
+import com.shiver.cleanroomturbo.patch.ActualClassLoaderPatcher;
+import com.shiver.cleanroomturbo.patch.ClassPatcher;
+import com.shiver.cleanroomturbo.patch.CleanroomUtilPatcher;
+import com.shiver.cleanroomturbo.patch.DeobfuscationPatcher;
+import com.shiver.cleanroomturbo.patch.FmlTransformerPatcher;
+import com.shiver.cleanroomturbo.patch.MixinProcessorPatcher;
+import com.shiver.cleanroomturbo.patch.ModDiscoveryPatcher;
+
+import java.lang.instrument.ClassFileTransformer;
+import java.lang.instrument.Instrumentation;
+import java.security.ProtectionDomain;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * {@link ClassFileTransformer} routing only whitelisted Cleanroom/Foundation/CleanMix target
+ * classes to their corresponding {@link ClassPatcher} implementations, detaching itself once
+ * all enabled targets have been seen.
+ */
+public final class TurboClassFileTransformer implements ClassFileTransformer {
+
+    private final Instrumentation instrumentation;
+    private final Map<String, ClassPatcher> patchers;
+    private final Set<String> pendingTargets;
+    private final AtomicBoolean detached = new AtomicBoolean(false);
+
+    public TurboClassFileTransformer() {
+        this(null);
+    }
+
+    public TurboClassFileTransformer(Instrumentation instrumentation) {
+        this.instrumentation = instrumentation;
+        ClassPatcher[] all = new ClassPatcher[]{
+                new ActualClassLoaderPatcher(),
+                new CleanroomUtilPatcher(),
+                new MixinProcessorPatcher(),
+                new DeobfuscationPatcher.TransformerPatcher(),
+                new DeobfuscationPatcher.RemapperPatcher(),
+                new FmlTransformerPatcher.SubscriberPatcher(),
+                new FmlTransformerPatcher.SidePatcher(),
+                new FmlTransformerPatcher.SubscriptionPatcher(),
+                new ModDiscoveryPatcher.CleanroomDiscovererPatcher(),
+                new ModDiscoveryPatcher.JarDiscovererPatcher()
+        };
+        Map.Entry<String, ClassPatcher>[] entries = new Map.Entry[all.length];
+        Set<String> pending = ConcurrentHashMap.newKeySet(all.length);
+        for (int i = 0; i < all.length; i++) {
+            entries[i] = Map.entry(all[i].targetInternalName(), all[i]);
+            if (all[i].isEnabled()) {
+                pending.add(all[i].targetInternalName());
+            }
+        }
+        this.patchers = Map.ofEntries(entries);
+        this.pendingTargets = pending;
+    }
+
+    @Override
+    public byte[] transform(
+            ClassLoader loader,
+            String className,
+            Class<?> classBeingRedefined,
+            ProtectionDomain protectionDomain,
+            byte[] classfileBuffer
+    ) {
+        if (className == null || classfileBuffer == null) {
+            return null;
+        }
+        ClassPatcher patcher = patchers.get(className);
+        if (patcher == null || !patcher.isEnabled()) {
+            return null;
+        }
+        try {
+            byte[] transformed = patcher.patch(loader, classfileBuffer);
+            return transformed == null ? null : transformed;
+        } catch (Throwable t) {
+            TurboConfig.warn("Failed to patch " + className + "; falling back to original bytecode", t);
+            return null;
+        } finally {
+            markTargetHandled(className);
+        }
+    }
+
+    private void markTargetHandled(String className) {
+        if (instrumentation == null || detached.get()) {
+            return;
+        }
+        if (pendingTargets.remove(className) && pendingTargets.isEmpty() && detached.compareAndSet(false, true)) {
+            Thread.ofPlatform().daemon(true).name("CleanroomTurbo-Detach").start(() -> {
+                try {
+                    instrumentation.removeTransformer(this);
+                    TurboConfig.debugLog("All enabled targets patched; detached ClassFileTransformer");
+                } catch (Throwable ignored) {
+                    // ignore if agent instrumentation is unavailable
+                }
+            });
+        }
+    }
+}

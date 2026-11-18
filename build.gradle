@@ -1,0 +1,64 @@
+plugins {
+    id 'java'
+    id 'com.gradleup.shadow' version '9.4.3'
+}
+
+group = property('group')
+version = property('version')
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release.set(21)
+}
+
+dependencies {
+    implementation 'org.ow2.asm:asm:9.10.1'
+    implementation 'org.ow2.asm:asm-tree:9.10.1'
+    implementation 'org.ow2.asm:asm-commons:9.10.1'
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.9.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.9.2'
+    testImplementation 'org.ow2.asm:asm-util:9.10.1'
+}
+
+tasks.test {
+    useJUnitPlatform()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat = 'full'
+        showStandardStreams = true
+    }
+}
+
+def manifestAttributes = [
+        'Premain-Class'             : 'com.shiver.cleanroomturbo.agent.CleanroomTurboAgent',
+        'Can-Redefine-Classes'      : 'true',
+        'Can-Retransform-Classes'   : 'true',
+        'Implementation-Title'      : 'Cleanroom-Turbo',
+        'Implementation-Version'    : project.version.toString()
+]
+
+tasks.jar {
+    archiveClassifier.set('thin')
+    manifest.attributes(manifestAttributes)
+}
+
+tasks.shadowJar {
+    archiveFileName.set('cleanroom-turbo.jar')
+    manifest.attributes(manifestAttributes)
+    relocate('org.objectweb.asm', 'com.shiver.cleanroomturbo.shadow.asm')
+    exclude 'META-INF/maven/**'
+    exclude 'module-info.class'
+}
+
+tasks.assemble.dependsOn tasks.shadowJar

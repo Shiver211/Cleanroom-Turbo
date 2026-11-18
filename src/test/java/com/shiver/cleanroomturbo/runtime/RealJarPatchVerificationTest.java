@@ -1,0 +1,176 @@
+package com.shiver.cleanroomturbo.runtime;
+
+import com.shiver.cleanroomturbo.agent.TurboClassFileTransformer;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.MethodInsnNode;
+import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.util.CheckClassAdapter;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
+import java.util.regex.Pattern;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class RealJarPatchVerificationTest {
+
+    private static final String PRISM_LIBS =
+            "C:/Users/Shiver211/AppData/Roaming/PrismLauncher/libraries/";
+    private static final Path FOUNDATION_JAR =
+            Path.of(PRISM_LIBS + "top/outlands/foundation/0.19.11/foundation-0.19.11.jar");
+    private static final Path CLEANROOM_JAR =
+            Path.of(PRISM_LIBS + "com/cleanroommc/cleanroom/0.6.13-alpha/cleanroom-0.6.13-alpha.jar");
+    private static final Path CLEANMIX_JAR =
+            Path.of(PRISM_LIBS + "com/cleanroommc/cleanmix/0.7.2/cleanmix-0.7.2.jar");
+
+    @Test
+    void verifyAllTargetPatchesAgainstRealCleanroomJars() throws Exception {
+        Assumptions.assumeTrue(Files.isRegularFile(FOUNDATION_JAR));
+        Assumptions.assumeTrue(Files.isRegularFile(CLEANROOM_JAR));
+        Assumptions.assumeTrue(Files.isRegularFile(CLEANMIX_JAR));
+
+        TurboClassFileTransformer transformer = new TurboClassFileTransformer();
+        List<URL> urls = new java.util.ArrayList<>();
+        try (var stream = Files.walk(Path.of(PRISM_LIBS))) {
+            stream.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith(".jar"))
+                    .forEach(p -> {
+                        try {
+                            urls.add(p.toUri().toURL());
+                        } catch (Exception ignored) {
+                        }
+                    });
+        }
+        // Also add minecraft client jars if present
+        addIfPresent(urls, "C:/Users/Shiver211/AppData/Roaming/PrismLauncher/libraries/com/mojang/patchy/1.3.9/patchy-1.3.9.jar");
+
+        try (URLClassLoader verifyLoader = new URLClassLoader(urls.toArray(new URL[0]), getClass().getClassLoader())) {
+            verifyTarget(transformer, verifyLoader, FOUNDATION_JAR,
+                    "top/outlands/foundation/boot/ActualClassLoader");
+            verifyTarget(transformer, verifyLoader, CLEANMIX_JAR,
+                    "org/spongepowered/asm/mixin/CleanroomUtil");
+            verifyTarget(transformer, verifyLoader, CLEANMIX_JAR,
+                    "org/spongepowered/asm/mixin/transformer/MixinProcessor");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/asm/transformers/DeobfuscationTransformer");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/asm/transformers/deobf/FMLDeobfuscatingRemapper");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/asm/transformers/EventSubscriberTransformer");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/asm/transformers/SideTransformer");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/asm/transformers/EventSubscriptionTransformer");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "com/cleanroommc/discovery/CleanroomModDiscoverer");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/discovery/JarDiscoverer");
+        }
+    }
+
+    private static void verifyTarget(TurboClassFileTransformer transformer, ClassLoader loader,
+                                     Path jarPath, String internalName) throws IOException {
+        byte[] orig = readEntry(jarPath, internalName + ".class");
+        assertNotNull(orig, "Missing " + internalName + " in " + jarPath);
+        byte[] patched = transformer.transform(loader, internalName, null, null, orig);
+        assertNotNull(patched, "Transformer returned null for " + internalName);
+
+        StringWriter sw = new StringWriter();
+        PrintWriter pw = new PrintWriter(sw);
+        CheckClassAdapter.verify(new ClassReader(patched), loader, false, pw);
+        String out = sw.toString();
+        assertTrue(out.isEmpty() || !out.contains("Error"),
+                "Verification failure in " + internalName + ":\n" + out);
+
+        ClassNode cn = new ClassNode();
+        new ClassReader(patched).accept(cn, 0);
+        boolean foundCheckEventSuperFast = false;
+        boolean foundLockedHelper = false;
+        boolean foundBumpEpochInPrepareBatch = false;
+        for (MethodNode mn : cn.methods) {
+            if ("ct$loadLocalLocked".equals(mn.name)) {
+                foundLockedHelper = true;
+            }
+            for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn.getOpcode() == Opcodes.NOP && insn.getNext() != null
+                        && insn.getNext().getOpcode() == Opcodes.ATHROW) {
+                    fail("Detected dead NOP+ATHROW block in " + internalName + "." + mn.name);
+                }
+                if (insn instanceof MethodInsnNode min && "checkEventSuperFast".equals(min.name)) {
+                    foundCheckEventSuperFast = true;
+                }
+                if (insn instanceof org.objectweb.asm.tree.FieldInsnNode fin
+                        && "ct$configEpoch".equals(fin.name) && fin.getOpcode() == Opcodes.PUTFIELD) {
+                    if ("MixinProcessor".equals(internalName.substring(internalName.lastIndexOf('/') + 1))) {
+                        assertEquals("prepareBatch", mn.name,
+                                "ct$configEpoch must only be bumped in MixinProcessor.prepareBatch, not " + mn.name);
+                        foundBumpEpochInPrepareBatch = true;
+                    }
+                }
+            }
+        }
+        if (internalName.endsWith("EventSubscriptionTransformer")) {
+            assertTrue(foundCheckEventSuperFast, "Expected live checkEventSuperFast call in EventSubscriptionTransformer");
+        }
+        if (internalName.endsWith("ActualClassLoader")) {
+            assertTrue(foundLockedHelper, "Expected ct$loadLocalLocked helper in ActualClassLoader");
+            assertFalse(cn.methods.stream().anyMatch(m -> "findResource".equals(m.name) && "(Ljava/lang/String;)Ljava/net/URL;".equals(m.desc)),
+                    "ActualClassLoader must keep URLClassLoader.findResource declaring class for StellarCore ClasspathAssetIndex");
+            assertTrue(cn.methods.stream().anyMatch(m -> "findResources".equals(m.name) && "(Ljava/lang/String;)Ljava/util/Enumeration;".equals(m.desc)),
+                    "Expected findResources override on ActualClassLoader");
+            boolean foundEnterTransform = cn.methods.stream()
+                    .filter(m -> "runTransformers".equals(m.name))
+                    .flatMap(m -> java.util.stream.StreamSupport.stream(
+                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(insn -> insn instanceof MethodInsnNode min && "enterTransform".equals(min.name));
+            assertTrue(foundEnterTransform, "Expected DeobfRuntimeHelper.enterTransform guard in ActualClassLoader.runTransformers");
+        }
+        if (internalName.endsWith("MixinProcessor")) {
+            assertTrue(foundBumpEpochInPrepareBatch, "Expected ct$configEpoch increment in MixinProcessor.prepareBatch");
+        }
+        if (internalName.endsWith("FMLDeobfuscatingRemapper")) {
+            assertTrue(cn.interfaces.contains("java/util/function/Consumer"),
+                    "Expected FMLDeobfuscatingRemapper to implement Consumer");
+            assertTrue(cn.methods.stream().anyMatch(m -> "accept".equals(m.name) && "(Ljava/lang/Object;)V".equals(m.desc)),
+                    "Expected Consumer.accept bridge on FMLDeobfuscatingRemapper");
+            assertTrue(cn.interfaces.contains("java/util/function/BiFunction"),
+                    "Expected FMLDeobfuscatingRemapper to implement BiFunction");
+            assertTrue(cn.methods.stream().anyMatch(m -> "apply".equals(m.name)
+                            && "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".equals(m.desc)),
+                    "Expected BiFunction.apply bridge on FMLDeobfuscatingRemapper");
+        }
+    }
+
+    private static byte[] readEntry(Path jarPath, String entryName) throws IOException {
+        try (JarFile jar = new JarFile(jarPath.toFile())) {
+            JarEntry e = jar.getJarEntry(entryName);
+            if (e == null) return null;
+            try (InputStream in = jar.getInputStream(e)) {
+                return in.readAllBytes();
+            }
+        }
+    }
+
+    private static void addIfPresent(List<URL> urls, String path) throws Exception {
+        File f = new File(path);
+        if (f.isFile()) {
+            urls.add(f.toURI().toURL());
+        }
+    }
+}
