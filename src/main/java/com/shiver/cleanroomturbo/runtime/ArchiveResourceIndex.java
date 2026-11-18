@@ -10,6 +10,8 @@ import java.lang.ref.WeakReference;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLClassLoader;
+import java.net.URLConnection;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.security.CodeSigner;
@@ -71,7 +73,7 @@ public final class ArchiveResourceIndex {
     private final ConcurrentHashMap<String, JarSource[]> dirToSources = new ConcurrentHashMap<>(4096);
     private final ConcurrentHashMap<String, Boolean> knownPackages = new ConcurrentHashMap<>(4096);
     private volatile DirSource[] fallbackDirs = new DirSource[0];
-    private volatile int earliestFallbackOrder = Integer.MAX_VALUE;
+    private volatile FallbackSource[] fallbackSources = new FallbackSource[0];
 
     private ArchiveResourceIndex(ClassLoader owner) {
         this.ownerRef = new WeakReference<>(owner);
@@ -164,6 +166,69 @@ public final class ArchiveResourceIndex {
 
         URL createEntryUrl(String cleanEntryPath) throws MalformedURLException {
             return new URL(dirUrl, encodeJarPath(cleanEntryPath));
+        }
+    }
+
+    private static final class FallbackSource {
+        final int order;
+        final URL url;
+        final boolean nullFastCheck;
+        final URLClassLoader probe;
+
+        FallbackSource(int order, URL url) {
+            this.order = order;
+            this.url = url;
+            String proto = url.getProtocol();
+            String file = url.getFile();
+            // Custom non-HTTP/jar slash URLs such as FML asmgen:/ return null from openConnection() on miss;
+            // checking openConnection() directly avoids throwing/catching NPE inside URLClassPath$Loader.
+            this.nullFastCheck = file != null && file.endsWith("/")
+                    && !"file".equalsIgnoreCase(proto)
+                    && !"jar".equalsIgnoreCase(proto)
+                    && !"http".equalsIgnoreCase(proto)
+                    && !"https".equalsIgnoreCase(proto)
+                    && !"ftp".equalsIgnoreCase(proto);
+            this.probe = this.nullFastCheck ? null : new URLClassLoader(new URL[]{url}, null);
+        }
+
+        URL findResource(String cleanPath) {
+            if (nullFastCheck) {
+                try {
+                    URL candidate = new URL(url, encodeJarPath(cleanPath));
+                    URLConnection conn = candidate.openConnection();
+                    if (conn == null) {
+                        return null;
+                    }
+                    conn.setUseCaches(false);
+                    try (InputStream ignored = conn.getInputStream()) {
+                        return candidate;
+                    }
+                } catch (Exception ignored) {
+                    return null;
+                }
+            }
+            return probe.findResource(cleanPath);
+        }
+
+        void closeQuietly() {
+            if (probe != null) {
+                try {
+                    probe.close();
+                } catch (IOException ignored) {
+                    // ignore
+                }
+            }
+        }
+    }
+
+    private record IndexedLookup(
+            JarSource jar,
+            JarEntry jarEntry,
+            DirSource dir,
+            URL fallbackHit
+    ) {
+        boolean fallbackWon() {
+            return fallbackHit != null;
         }
     }
 
@@ -269,7 +334,7 @@ public final class ArchiveResourceIndex {
 
     public boolean hasFallbackUrls() {
         ensureIndexed();
-        return earliestFallbackOrder != Integer.MAX_VALUE;
+        return fallbackSources.length > 0;
     }
 
     /**
@@ -299,28 +364,9 @@ public final class ArchiveResourceIndex {
             return false;
         }
         ensureIndexed();
-        int fallbackOrder = earliestFallbackOrder;
         String path = className.replace('.', '/') + ".class";
-        JarSource[] candidates = candidatesForResource(path);
-        if (candidates != null) {
-            for (JarSource src : candidates) {
-                if (src.order >= fallbackOrder) {
-                    break;
-                }
-                if (src.jarFile.getJarEntry(path) != null) {
-                    return true;
-                }
-            }
-        }
-        for (DirSource ds : fallbackDirs) {
-            if (ds.order >= fallbackOrder) {
-                break;
-            }
-            if (new File(ds.dir, path).isFile()) {
-                return true;
-            }
-        }
-        return false;
+        IndexedLookup hit = lookupEarliest(path);
+        return hit.fallbackWon() || hit.dir != null || hit.jar != null;
     }
 
     /**
@@ -380,51 +426,30 @@ public final class ArchiveResourceIndex {
 
     public URL findResourceUrl(String rawName) {
         ensureIndexed();
-        int fallbackOrder = earliestFallbackOrder;
         String name = normalizeResourceName(rawName);
         if (name == null) {
             return null;
         }
-        JarSource bestJar = null;
-        JarEntry bestEntry = null;
-        JarSource[] candidates = candidatesForResource(name);
-        if (candidates != null) {
-            for (JarSource src : candidates) {
-                if (src.order >= fallbackOrder) {
-                    break;
-                }
-                JarEntry entry = src.jarFile.getJarEntry(name);
-                if (entry != null) {
-                    bestJar = src;
-                    bestEntry = entry;
-                    break;
-                }
-            }
+        IndexedLookup hit = lookupEarliest(name);
+        if (hit.fallbackWon()) {
+            return hit.fallbackHit;
         }
-        int limit = bestJar != null ? bestJar.order : fallbackOrder;
-        for (DirSource ds : fallbackDirs) {
-            if (ds.order >= limit) {
-                break;
-            }
-            if (new File(ds.dir, name).isFile()) {
-                try {
-                    return ds.createEntryUrl(name);
-                } catch (MalformedURLException ignored) {
-                    // continue checking
-                }
-            }
-        }
-        if (bestJar != null) {
+        if (hit.dir != null) {
             try {
-                return bestJar.createEntryUrl(bestEntry.getRealName());
+                return hit.dir.createEntryUrl(name);
             } catch (MalformedURLException ignored) {
+                // continue checking JAR match
+            }
+        }
+        if (hit.jar != null) {
+            try {
+                return hit.jar.createEntryUrl(hit.jarEntry.getRealName());
+            } catch (MalformedURLException ignored) {
+                JarSource[] candidates = candidatesForResource(name);
                 if (candidates != null) {
                     for (JarSource src : candidates) {
-                        if (src.order >= fallbackOrder) {
-                            break;
-                        }
                         JarEntry entry = src.jarFile.getJarEntry(name);
-                        if (src != bestJar && entry != null) {
+                        if (src != hit.jar && entry != null) {
                             try {
                                 return src.createEntryUrl(entry.getRealName());
                             } catch (MalformedURLException ignored2) {
@@ -440,7 +465,7 @@ public final class ArchiveResourceIndex {
 
     public List<URL> findAllResourceUrls(String rawName) {
         ensureIndexed();
-        if (earliestFallbackOrder != Integer.MAX_VALUE) {
+        if (fallbackSources.length > 0) {
             return Collections.emptyList();
         }
         String name = normalizeResourceName(rawName);
@@ -495,43 +520,27 @@ public final class ArchiveResourceIndex {
             return null;
         }
         index.ensureIndexed();
-        int fallbackOrder = index.earliestFallbackOrder;
         String cleanPath = normalizeResourceName(fileName);
-        JarSource bestJar = null;
-        JarEntry bestEntry = null;
-        JarSource[] candidates = cleanPath == null ? null : index.candidatesForResource(cleanPath);
-        if (candidates != null) {
-            for (JarSource src : candidates) {
-                if (src.order >= fallbackOrder) {
-                    break;
-                }
-                JarEntry entry = src.jarFile.getJarEntry(cleanPath);
-                if (entry != null) {
-                    bestJar = src;
-                    bestEntry = entry;
-                    break;
-                }
-            }
+        if (cleanPath == null) {
+            return null;
         }
-        if (cleanPath != null) {
-            int limit = bestJar != null ? bestJar.order : fallbackOrder;
-            for (DirSource ds : index.fallbackDirs) {
-                if (ds.order >= limit) {
-                    break;
-                }
-                File f = new File(ds.dir, cleanPath);
-                if (f.isFile()) {
-                    byte[] cached = resourceCache != null ? resourceCache.get(untransformedName) : null;
-                    byte[] bytes = cached != null ? cached : Files.readAllBytes(f.toPath());
-                    if (cached == null && resourceCache != null && bytes != null) {
-                        resourceCache.putIfAbsent(untransformedName, bytes);
-                    }
-                    URL entryUrl = ds.createEntryUrl(cleanPath);
-                    return new ResolvedClassBytes(bytes, entryUrl, ds.dirUrl, null, false, ds.dir.getName(), null);
-                }
-            }
+        IndexedLookup hit = index.lookupEarliest(cleanPath);
+        if (hit.fallbackWon()) {
+            return null;
         }
-        if (bestJar != null) {
+        if (hit.dir != null) {
+            File f = new File(hit.dir.dir, cleanPath);
+            byte[] cached = resourceCache != null ? resourceCache.get(untransformedName) : null;
+            byte[] bytes = cached != null ? cached : Files.readAllBytes(f.toPath());
+            if (cached == null && resourceCache != null && bytes != null) {
+                resourceCache.putIfAbsent(untransformedName, bytes);
+            }
+            URL entryUrl = hit.dir.createEntryUrl(cleanPath);
+            return new ResolvedClassBytes(bytes, entryUrl, hit.dir.dirUrl, null, false, hit.dir.dir.getName(), null);
+        }
+        if (hit.jar != null) {
+            JarSource bestJar = hit.jar;
+            JarEntry bestEntry = hit.jarEntry;
             byte[] cached = resourceCache != null ? resourceCache.get(untransformedName) : null;
             byte[] bytes;
             CodeSigner[] signers = null;
@@ -568,7 +577,7 @@ public final class ArchiveResourceIndex {
     }
 
     /**
-     * Reads raw classfile bytes directly from indexed JAR or directory entries strictly preceding any fallback URL.
+     * Reads raw classfile bytes directly from indexed JAR or directory entries when no earlier fallback URL shadows them.
      */
     public static byte[] getRawClassBytesQuiet(ClassLoader loader, String internalName) {
         if (loader == null || internalName == null || internalName.isEmpty()) {
@@ -579,41 +588,21 @@ public final class ArchiveResourceIndex {
             return null;
         }
         index.ensureIndexed();
-        int fallbackOrder = index.earliestFallbackOrder;
         String resourcePath = internalName + ".class";
-        JarSource bestJar = null;
-        JarEntry bestEntry = null;
-        JarSource[] candidates = index.candidatesForResource(resourcePath);
-        if (candidates != null) {
-            for (JarSource src : candidates) {
-                if (src.order >= fallbackOrder) {
-                    break;
-                }
-                JarEntry entry = src.jarFile.getJarEntry(resourcePath);
-                if (entry != null) {
-                    bestJar = src;
-                    bestEntry = entry;
-                    break;
-                }
+        IndexedLookup hit = index.lookupEarliest(resourcePath);
+        if (hit.fallbackWon()) {
+            return null;
+        }
+        if (hit.dir != null) {
+            try {
+                return Files.readAllBytes(new File(hit.dir.dir, resourcePath).toPath());
+            } catch (IOException ignored) {
+                return null;
             }
         }
-        int limit = bestJar != null ? bestJar.order : fallbackOrder;
-        for (DirSource ds : index.fallbackDirs) {
-            if (ds.order >= limit) {
-                break;
-            }
-            File f = new File(ds.dir, resourcePath);
-            if (f.isFile()) {
-                try {
-                    return Files.readAllBytes(f.toPath());
-                } catch (IOException ignored) {
-                    return null;
-                }
-            }
-        }
-        if (bestJar != null) {
-            try (InputStream in = bestJar.jarFile.getInputStream(bestEntry)) {
-                return readStreamFully(in, bestEntry.getSize());
+        if (hit.jar != null) {
+            try (InputStream in = hit.jar.jarFile.getInputStream(hit.jarEntry)) {
+                return readStreamFully(in, hit.jarEntry.getSize());
             } catch (IOException ignored) {
                 return null;
             }
@@ -622,8 +611,9 @@ public final class ArchiveResourceIndex {
     }
 
     /**
-     * Fast {@code getClassBytes} implementation for indexed JARs. Serves hits strictly preceding any fallback
-     * URL and only records definite misses in {@code negativeResourceCache} when no fallback URLs exist.
+     * Fast {@code getClassBytes} implementation for indexed JARs. Probes earlier fallback URLs individually so
+     * JARs added after virtual/custom URLs (such as FML {@code asmgen:/}) still resolve from the O(1) index,
+     * and only records misses in {@code negativeResourceCache} when no fallback URLs exist.
      */
     public static byte[] getClassBytesFromIndex(
             ClassLoader loader,
@@ -664,17 +654,41 @@ public final class ArchiveResourceIndex {
             return null;
         }
         index.ensureIndexed();
-        int fallbackOrder = index.earliestFallbackOrder;
         String resourcePath = className.replace('.', '/') + ".class";
+        IndexedLookup hit = index.lookupEarliest(resourcePath);
+        if (hit.fallbackWon()) {
+            return null;
+        }
+        if (hit.dir != null) {
+            byte[] data = Files.readAllBytes(new File(hit.dir.dir, resourcePath).toPath());
+            if (resourceCache != null && data != null) {
+                resourceCache.put(className, data);
+            }
+            return data;
+        }
+        if (hit.jar != null) {
+            byte[] data;
+            try (InputStream in = hit.jar.jarFile.getInputStream(hit.jarEntry)) {
+                data = readStreamFully(in, hit.jarEntry.getSize());
+            }
+            if (resourceCache != null && data != null) {
+                resourceCache.put(className, data);
+            }
+            return data;
+        }
+        if (index.fallbackSources.length == 0 && negativeResourceCache != null) {
+            negativeResourceCache.add(className);
+        }
+        return null;
+    }
+
+    private IndexedLookup lookupEarliest(String cleanPath) {
         JarSource bestJar = null;
         JarEntry bestEntry = null;
-        JarSource[] candidates = index.candidatesForResource(resourcePath);
+        JarSource[] candidates = candidatesForResource(cleanPath);
         if (candidates != null) {
             for (JarSource src : candidates) {
-                if (src.order >= fallbackOrder) {
-                    break;
-                }
-                JarEntry entry = src.jarFile.getJarEntry(resourcePath);
+                JarEntry entry = src.jarFile.getJarEntry(cleanPath);
                 if (entry != null) {
                     bestJar = src;
                     bestEntry = entry;
@@ -682,32 +696,33 @@ public final class ArchiveResourceIndex {
                 }
             }
         }
-        int limit = bestJar != null ? bestJar.order : fallbackOrder;
-        for (DirSource ds : index.fallbackDirs) {
-            if (ds.order >= limit) {
+        DirSource bestDir = null;
+        int dirLimit = bestJar != null ? bestJar.order : Integer.MAX_VALUE;
+        for (DirSource ds : fallbackDirs) {
+            if (ds.order >= dirLimit) {
                 break;
             }
-            File f = new File(ds.dir, resourcePath);
-            if (f.isFile()) {
-                byte[] data = Files.readAllBytes(f.toPath());
-                if (resourceCache != null && data != null) {
-                    resourceCache.put(className, data);
-                }
-                return data;
+            if (new File(ds.dir, cleanPath).isFile()) {
+                bestDir = ds;
+                break;
             }
         }
-        if (bestJar != null) {
-            byte[] data;
-            try (InputStream in = bestJar.jarFile.getInputStream(bestEntry)) {
-                data = readStreamFully(in, bestEntry.getSize());
+        int indexedOrder = bestDir != null ? bestDir.order
+                : (bestJar != null ? bestJar.order : Integer.MAX_VALUE);
+        URL fbHit = findFallbackHitBefore(cleanPath, indexedOrder);
+        return new IndexedLookup(bestJar, bestEntry, bestDir, fbHit);
+    }
+
+    private URL findFallbackHitBefore(String cleanPath, int limitOrder) {
+        FallbackSource[] fallbacks = fallbackSources;
+        for (FallbackSource fb : fallbacks) {
+            if (fb.order >= limitOrder) {
+                break;
             }
-            if (resourceCache != null && data != null) {
-                resourceCache.put(className, data);
+            URL hit = fb.findResource(cleanPath);
+            if (hit != null) {
+                return hit;
             }
-            return data;
-        }
-        if (fallbackOrder == Integer.MAX_VALUE && negativeResourceCache != null) {
-            negativeResourceCache.add(className);
         }
         return null;
     }
@@ -759,13 +774,16 @@ public final class ArchiveResourceIndex {
             for (JarFile jf : unique) {
                 closeQuietly(jf);
             }
+            for (FallbackSource fb : fallbackSources) {
+                fb.closeQuietly();
+            }
             pendingUrls.clear();
             seenUrlKeys.clear();
             dirToSources.clear();
             knownPackages.clear();
             fallbackDirs = new DirSource[0];
+            fallbackSources = new FallbackSource[0];
             nextAssignedOrder = 0;
-            earliestFallbackOrder = Integer.MAX_VALUE;
             hasPendingUrls = false;
         }
         ClassLoader owner = ownerRef.get();
@@ -802,7 +820,7 @@ public final class ArchiveResourceIndex {
             if (TurboConfig.isDebug()) {
                 long ms = (System.nanoTime() - startNs) / 1_000_000L;
                 TurboConfig.debugLog("Indexed " + batch.size() + " URLs (" + dirToSources.size()
-                        + " dir buckets, earliestFallback=" + earliestFallbackOrder + ") in " + ms + " ms");
+                        + " dir buckets, fallbacks=" + fallbackSources.length + ") in " + ms + " ms");
             }
         }
     }
@@ -839,17 +857,27 @@ public final class ArchiveResourceIndex {
     private static final class IndexedJarBatch {
         final JarSource source;
         final DirSource dirSource;
+        final FallbackSource fallbackSource;
         final Set<String> dirs;
 
         IndexedJarBatch(JarSource source, Set<String> dirs) {
             this.source = source;
             this.dirSource = null;
+            this.fallbackSource = null;
             this.dirs = dirs;
         }
 
         IndexedJarBatch(DirSource dirSource) {
             this.source = null;
             this.dirSource = dirSource;
+            this.fallbackSource = null;
+            this.dirs = Collections.emptySet();
+        }
+
+        IndexedJarBatch(FallbackSource fallbackSource) {
+            this.source = null;
+            this.dirSource = null;
+            this.fallbackSource = fallbackSource;
             this.dirs = Collections.emptySet();
         }
     }
@@ -906,9 +934,7 @@ public final class ArchiveResourceIndex {
                 seenUrlKeys.add(slot.key);
                 slot.consumed = true;
                 int ord = nextAssignedOrder++;
-                if (ord < earliestFallbackOrder) {
-                    earliestFallbackOrder = ord;
-                }
+                out.add(new IndexedJarBatch(new FallbackSource(ord, slot.canonicalUrl)));
             }
             case DIR -> {
                 seenUrlKeys.add(slot.key);
@@ -1077,7 +1103,15 @@ public final class ArchiveResourceIndex {
     private void mergeBatches(List<IndexedJarBatch> batches) {
         Map<String, List<JarSource>> temp = new HashMap<>(Math.max(256, batches.size() * 8));
         List<DirSource> addedDirs = null;
+        List<FallbackSource> addedFallbacks = null;
         for (IndexedJarBatch batch : batches) {
+            if (batch.fallbackSource != null) {
+                if (addedFallbacks == null) {
+                    addedFallbacks = new ArrayList<>(4);
+                }
+                addedFallbacks.add(batch.fallbackSource);
+                continue;
+            }
             if (batch.dirSource != null) {
                 if (addedDirs == null) {
                     addedDirs = new ArrayList<>(4);
@@ -1088,6 +1122,16 @@ public final class ArchiveResourceIndex {
             for (String dir : batch.dirs) {
                 temp.computeIfAbsent(dir, k -> new ArrayList<>(2)).add(batch.source);
             }
+        }
+        if (addedFallbacks != null) {
+            FallbackSource[] existingFallbacks = fallbackSources;
+            FallbackSource[] mergedFallbacks = new FallbackSource[existingFallbacks.length + addedFallbacks.size()];
+            System.arraycopy(existingFallbacks, 0, mergedFallbacks, 0, existingFallbacks.length);
+            for (int i = 0; i < addedFallbacks.size(); i++) {
+                mergedFallbacks[existingFallbacks.length + i] = addedFallbacks.get(i);
+            }
+            java.util.Arrays.sort(mergedFallbacks, (a, b) -> Integer.compare(a.order, b.order));
+            fallbackSources = mergedFallbacks;
         }
         if (addedDirs != null) {
             DirSource[] existingDirs = fallbackDirs;

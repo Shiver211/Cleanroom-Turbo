@@ -203,25 +203,68 @@ public class ArchiveResourceIndexTest implements Opcodes {
         Path first = writeJar(dir.resolve("first.jar"), Map.of(), Map.of("before/Hit.class", "before-hit"));
         Path broken = dir.resolve("broken.jar");
         Files.writeString(broken, "not a zip");
-        Path last = writeJar(dir.resolve("last.jar"), Map.of(), Map.of("after/Hit.class", "after-hit"));
-        URL[] urls = {first.toUri().toURL(), broken.toUri().toURL(), last.toUri().toURL()};
+        Map<String, byte[]> dynamicEntries = new ConcurrentHashMap<>();
+        dynamicEntries.put("demo/Shadowed.class", "from-fallback".getBytes(StandardCharsets.UTF_8));
+        URL asmgenStyle = new URL("asmtest", null, -1, "/", new URLStreamHandler() {
+            @Override
+            protected URLConnection openConnection(URL url) {
+                String path = url.getFile();
+                if (path != null && path.startsWith("/")) {
+                    path = path.substring(1);
+                }
+                byte[] payload = path == null ? null : dynamicEntries.get(path);
+                if (payload == null) {
+                    return null;
+                }
+                return new URLConnection(url) {
+                    @Override
+                    public void connect() {
+                    }
+
+                    @Override
+                    public java.io.InputStream getInputStream() {
+                        return new java.io.ByteArrayInputStream(payload);
+                    }
+                };
+            }
+        });
+        Path zenStyleTarget = writeJar(dir.resolve("zen-target.jar"), Map.of(), Map.of("p/Marker.class", "marker"));
+        URL jarEntryFallback = new URL("jar:" + zenStyleTarget.toUri().toURL() + "!/p/Marker.class");
+        Path last = writeJar(dir.resolve("last.jar"), Map.of(), Map.of(
+                "after/Hit.class", "after-hit",
+                "demo/Shadowed.class", "from-last-jar"));
+        URL[] urls = {first.toUri().toURL(), broken.toUri().toURL(), asmgenStyle, jarEntryFallback, last.toUri().toURL()};
         try (URLClassLoader loader = newPatchedLoader(urls)) {
             ArchiveResourceIndex.registerInitialUrls(loader, urls);
             try {
                 ArchiveResourceIndex index = ArchiveResourceIndex.forLoader(loader);
                 assertTrue(index.hasFallbackUrls());
                 Set<String> misses = ConcurrentHashMap.newKeySet();
-                // 位于首个不可索引 URL 之前的 JAR 仍走 O(1) 索引与父类委派绕过。
+                // 位于 fallback 之前的 JAR 直接命中 O(1) 索引。
                 assertEquals("before-hit", text(ArchiveResourceIndex.getClassBytesFromIndex(
                         loader, "before.Hit", null, misses)));
                 assertNotNull(ArchiveResourceIndex.resolveForFindClass(
                         loader, "before/Hit.class", "before.Hit", false, null));
                 assertNotNull(ArchiveResourceIndex.findResource(loader, "before/Hit.class"));
                 assertTrue(ArchiveResourceIndex.shouldBypassParent(loader, "before.Hit"));
-                // 位于其后或缺失的条目不污染负缓存，并回退到原生查找。
-                assertNull(ArchiveResourceIndex.getClassBytesFromIndex(loader, "after.Hit", null, misses));
-                assertFalse(misses.contains("after.Hit"));
-                assertEquals("after-hit", text(getPatchedClassBytes(loader, "after.Hit")));
+                // 逐个探测 fallback 后未命中的类，排在 asmgen:/ 等之后的 mod JAR 依然走 O(1) 索引！
+                assertEquals("after-hit", text(ArchiveResourceIndex.getClassBytesFromIndex(
+                        loader, "after.Hit", null, misses)));
+                assertNotNull(ArchiveResourceIndex.resolveForFindClass(
+                        loader, "after/Hit.class", "after.Hit", false, null));
+                assertEquals("after-hit", text(ArchiveResourceIndex.getRawClassBytesQuiet(loader, "after/Hit")));
+                assertTrue(ArchiveResourceIndex.shouldBypassParent(loader, "after.Hit"));
+                // 若前面的 fallback URL 真正命中同名资源，索引主动让位给 fallback（绝不被后面 JAR 覆盖）。
+                assertEquals("from-fallback", text(readUrl(ArchiveResourceIndex.findResource(loader, "demo/Shadowed.class"))));
+                assertNull(ArchiveResourceIndex.getClassBytesFromIndex(loader, "demo.Shadowed", null, misses));
+                assertNull(ArchiveResourceIndex.resolveForFindClass(
+                        loader, "demo/Shadowed.class", "demo.Shadowed", false, null));
+                assertEquals("from-fallback", text(getPatchedClassBytes(loader, "demo.Shadowed")));
+                // 存在动态 fallback 时缺失查询不写入 negativeResourceCache，动态注册后仍可加载。
+                assertNull(getPatchedClassBytes(loader, "wrapper.Dynamic"));
+                assertFalse(misses.contains("wrapper.Dynamic"));
+                dynamicEntries.put("wrapper/Dynamic.class", "generated".getBytes(StandardCharsets.UTF_8));
+                assertEquals("generated", text(getPatchedClassBytes(loader, "wrapper.Dynamic")));
             } finally {
                 closeIndex(loader);
             }
