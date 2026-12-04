@@ -366,6 +366,24 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitTypeInsn(ANEWARRAY, "java/lang/String");
             mv.visitVarInsn(ASTORE, 3); // interfaces
 
+            Label callMerge = new Label();
+            // Fast path: reuse SuperHeader already cached during findClass / canSkipDeobf / mergeSuperMaps
+            mv.visitVarInsn(ALOAD, 1);
+            mv.visitMethodInsn(INVOKESTATIC, HELPER, "getCachedSuperHeader",
+                    "(Ljava/lang/String;)L" + HEADER + ";", false);
+            mv.visitVarInsn(ASTORE, 5);
+            mv.visitVarInsn(ALOAD, 5);
+            Label cacheMiss = new Label();
+            mv.visitJumpInsn(IFNULL, cacheMiss);
+            mv.visitVarInsn(ALOAD, 5);
+            mv.visitFieldInsn(GETFIELD, HEADER, "superName", "Ljava/lang/String;");
+            mv.visitVarInsn(ASTORE, 2);
+            mv.visitVarInsn(ALOAD, 5);
+            mv.visitFieldInsn(GETFIELD, HEADER, "interfaces", "[Ljava/lang/String;");
+            mv.visitVarInsn(ASTORE, 3);
+            mv.visitJumpInsn(GOTO, callMerge);
+
+            mv.visitLabel(cacheMiss);
             mv.visitLabel(tryStart);
             mv.visitFieldInsn(GETSTATIC, "net/minecraftforge/fml/common/patcher/ClassPatchManager", "INSTANCE",
                     "Lnet/minecraftforge/fml/common/patcher/ClassPatchManager;");
@@ -380,10 +398,11 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitVarInsn(ASTORE, 4);
 
             mv.visitVarInsn(ALOAD, 4);
-            Label callMerge = new Label();
             mv.visitJumpInsn(IFNULL, callMerge);
+            mv.visitVarInsn(ALOAD, 1);
             mv.visitVarInsn(ALOAD, 4);
-            mv.visitMethodInsn(INVOKESTATIC, HELPER, "readSuperAndInterfaces", "([B)L" + HEADER + ";", false);
+            mv.visitMethodInsn(INVOKESTATIC, HELPER, "readAndCacheSuperHeader",
+                    "(Ljava/lang/String;[B)L" + HEADER + ";", false);
             mv.visitVarInsn(ASTORE, 5);
             mv.visitVarInsn(ALOAD, 5);
             mv.visitJumpInsn(IFNULL, callMerge);
@@ -393,6 +412,7 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitVarInsn(ALOAD, 5);
             mv.visitFieldInsn(GETFIELD, HEADER, "interfaces", "[Ljava/lang/String;");
             mv.visitVarInsn(ASTORE, 3);
+            mv.visitLabel(tryEnd);
 
             mv.visitLabel(callMerge);
             mv.visitVarInsn(ALOAD, 0);
@@ -401,7 +421,6 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitVarInsn(ALOAD, 3);
             mv.visitMethodInsn(INVOKEVIRTUAL, TARGET_REMAPPER, "mergeSuperMaps",
                     "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V", false);
-            mv.visitLabel(tryEnd);
             mv.visitInsn(RETURN);
 
             mv.visitLabel(catchIO);
@@ -459,6 +478,11 @@ public final class DeobfuscationPatcher implements Opcodes {
 
             // Prepare lazy Map methodMap = null (var 4), Map fieldMap = null (var 5)
             mv.visitLabel(checkIfaceNull);
+            mv.visitVarInsn(ALOAD, 1);
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitVarInsn(ALOAD, 3);
+            mv.visitMethodInsn(INVOKESTATIC, HELPER, "recordSuperHeader",
+                    "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V", false);
             mv.visitInsn(ACONST_NULL);
             mv.visitVarInsn(ASTORE, 4);
             mv.visitInsn(ACONST_NULL);

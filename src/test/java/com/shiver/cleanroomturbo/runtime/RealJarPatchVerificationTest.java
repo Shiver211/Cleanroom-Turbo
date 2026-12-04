@@ -83,6 +83,90 @@ class RealJarPatchVerificationTest {
                     "net/minecraftforge/fml/common/discovery/JarDiscoverer");
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/eventhandler/EventBus");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/LoadController");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/Loader");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/eventhandler/EventBus$ContextSetterEventListener");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/registries/ForgeRegistry");
+            verifyGroovyScriptWovenForgeRegistry(transformer, verifyLoader);
+        }
+    }
+
+    private static void verifyGroovyScriptWovenForgeRegistry(
+            TurboClassFileTransformer transformer,
+            ClassLoader verifyLoader
+    ) throws IOException {
+        Path groovyJar = Path.of("D:/PrismLauncher/instances/GreedyCraft2-2.8.6-test2/minecraft/mods/groovyscript-1.5.0.jar");
+        if (!Files.isRegularFile(groovyJar)) {
+            return;
+        }
+        byte[] origReg = readEntry(CLEANROOM_JAR, "net/minecraftforge/registries/ForgeRegistry.class");
+        byte[] mixinBytes = readEntry(groovyJar, "com/cleanroommc/groovyscript/core/mixin/ForgeRegistryMixin.class");
+        assertNotNull(origReg);
+        assertNotNull(mixinBytes);
+
+        // Simulate CleanMix weaving GroovyScript's ForgeRegistryMixin methods into ForgeRegistry
+        ClassNode regNode = new ClassNode();
+        new ClassReader(origReg).accept(regNode, 0);
+
+        ClassNode mixinNode = new ClassNode();
+        new ClassReader(mixinBytes).accept(mixinNode, 0);
+
+        java.util.Set<String> existingFields = new java.util.HashSet<>();
+        for (var fn : regNode.fields) {
+            existingFields.add(fn.name);
+        }
+        for (var fn : mixinNode.fields) {
+            if (existingFields.add(fn.name)) {
+                regNode.fields.add(fn);
+            }
+        }
+
+        List<String> groovyMutators = List.of(
+                "groovyScript$putDummy",
+                "groovyScript$forceAdd",
+                "groovyScript$removeDummy",
+                "groovyScript$removeEntry",
+                "groovyScript$onReload"
+        );
+        for (MethodNode mn : mixinNode.methods) {
+            if (!groovyMutators.contains(mn.name)) {
+                continue;
+            }
+            for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn instanceof org.objectweb.asm.tree.FieldInsnNode fin
+                        && "com/cleanroommc/groovyscript/core/mixin/ForgeRegistryMixin".equals(fin.owner)) {
+                    fin.owner = "net/minecraftforge/registries/ForgeRegistry";
+                } else if (insn instanceof MethodInsnNode min
+                        && "com/cleanroommc/groovyscript/core/mixin/ForgeRegistryMixin".equals(min.owner)) {
+                    min.owner = "net/minecraftforge/registries/ForgeRegistry";
+                }
+            }
+            regNode.methods.add(mn);
+        }
+
+        org.objectweb.asm.ClassWriter cw = new org.objectweb.asm.ClassWriter(0);
+        regNode.accept(cw);
+        byte[] woven = cw.toByteArray();
+
+        byte[] patched = transformer.transform(verifyLoader, "net/minecraftforge/registries/ForgeRegistry", null, null, woven);
+        assertNotNull(patched, "ForgeRegistryPatcher must patch GroovyScript-woven ForgeRegistry");
+
+        ClassNode patchedNode = new ClassNode();
+        new ClassReader(patched).accept(patchedNode, 0);
+        for (String methodName : groovyMutators) {
+            List<MethodNode> matching = patchedNode.methods.stream()
+                    .filter(m -> methodName.equals(m.name))
+                    .toList();
+            assertFalse(matching.isEmpty(), "Missing woven method " + methodName);
+            boolean anyInvalidated = matching.stream().anyMatch(m ->
+                    java.util.stream.StreamSupport.stream(
+                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false)
+                            .anyMatch(insn -> insn instanceof MethodInsnNode min && "ct$invalidateCache".equals(min.name)));
+            assertTrue(anyInvalidated, "Expected ct$invalidateCache in GroovyScript method " + methodName);
         }
     }
 
@@ -129,6 +213,12 @@ class RealJarPatchVerificationTest {
         }
         if (internalName.endsWith("EventSubscriptionTransformer")) {
             assertTrue(foundCheckEventSuperFast, "Expected live checkEventSuperFast call in EventSubscriptionTransformer");
+            boolean foundCheckEventBytesFast = cn.methods.stream()
+                    .filter(m -> "transform".equals(m.name))
+                    .flatMap(m -> java.util.stream.StreamSupport.stream(
+                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(insn -> insn instanceof MethodInsnNode min && "checkEventBytesFast".equals(min.name));
+            assertTrue(foundCheckEventBytesFast, "Expected early checkEventBytesFast call before ClassReader in EventSubscriptionTransformer");
         }
         if (internalName.endsWith("ActualClassLoader")) {
             assertTrue(foundLockedHelper, "Expected ct$loadLocalLocked helper in ActualClassLoader");
@@ -171,6 +261,38 @@ class RealJarPatchVerificationTest {
                     .anyMatch(insn -> insn instanceof org.objectweb.asm.tree.LdcInsnNode ldc
                             && "forceClassLoadingForDeclaredMethods".equals(ldc.cst));
             assertFalse(stillForcesDummyMethod, "forceClassLoadingForDeclaredMethods probe must be removed from EventBus.register");
+        }
+        if (internalName.endsWith("ForgeRegistry")) {
+            assertTrue(cn.methods.stream().anyMatch(m -> "ct$getFrozenSnapshot".equals(m.name)),
+                    "Expected ct$getFrozenSnapshot helper on ForgeRegistry");
+            boolean foundArrayIter = cn.methods.stream()
+                    .filter(m -> "iterator".equals(m.name) && "()Ljava/util/Iterator;".equals(m.desc))
+                    .flatMap(m -> java.util.stream.StreamSupport.stream(
+                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(insn -> insn instanceof MethodInsnNode min && "arrayIterator".equals(min.name));
+            assertTrue(foundArrayIter, "Expected arrayIterator call in ForgeRegistry.iterator");
+            boolean foundHoistedOwner = cn.methods.stream()
+                    .filter(m -> "sync".equals(m.name))
+                    .flatMap(m -> java.util.stream.StreamSupport.stream(
+                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(insn -> insn instanceof MethodInsnNode min && "ct$resolveActiveOwner".equals(min.name));
+            assertTrue(foundHoistedOwner, "Expected hoisted ct$resolveActiveOwner call in ForgeRegistry.sync");
+        }
+        if (internalName.endsWith("/LoadController")) {
+            assertTrue(cn.methods.stream().anyMatch(m -> "ct$rawActiveContainer".equals(m.name)),
+                    "Expected ct$rawActiveContainer on LoadController");
+        }
+        if (internalName.endsWith("/Loader")) {
+            assertTrue(cn.methods.stream().anyMatch(m -> "ct$rawActiveModContainer".equals(m.name)),
+                    "Expected ct$rawActiveModContainer on Loader");
+        }
+        if (internalName.endsWith("EventBus$ContextSetterEventListener")) {
+            boolean usesRaw = cn.methods.stream()
+                    .filter(m -> "invoke".equals(m.name))
+                    .flatMap(m -> java.util.stream.StreamSupport.stream(
+                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(insn -> insn instanceof MethodInsnNode min && "ct$rawActiveModContainer".equals(min.name));
+            assertTrue(usesRaw, "Expected ct$rawActiveModContainer call in ContextSetterEventListener.invoke");
         }
     }
 

@@ -386,12 +386,43 @@ public final class ClassFileScanner {
             if (pos < 0) return false;
         }
         if (!anyNatMemberHit && !anyDeclMemberHit) {
+            recordHeaderFromHeaderPos(bytes, cpCount, utf8Offsets, classNameIndices, classHeaderPos);
             return true;
         }
         return verifyChangedMembersUnmapped(
                 bytes, cpCount, utf8Offsets, classNameIndices, natName, natList, natCount,
                 classHeaderPos, pos, changedMembers, memberOwnerCheck, anyNatMemberHit, anyDeclMemberHit
         );
+    }
+
+    private static void recordHeaderFromHeaderPos(
+            byte[] bytes,
+            int cpCount,
+            int[] utf8Offsets,
+            int[] classNameIndices,
+            int classHeaderPos
+    ) {
+        if (classHeaderPos + 8 > bytes.length) {
+            return;
+        }
+        int thisIdx = readUnsignedShort(bytes, classHeaderPos + 2);
+        String thisName = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, thisIdx);
+        if (thisName == null || DeobfRuntimeHelper.getCachedSuperHeader(thisName) != null) {
+            return;
+        }
+        int superIdx = readUnsignedShort(bytes, classHeaderPos + 4);
+        int ifaceCount = readUnsignedShort(bytes, classHeaderPos + 6);
+        int ifacePos = classHeaderPos + 8;
+        if (ifacePos + ifaceCount * 2 > bytes.length) {
+            return;
+        }
+        String superName = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, superIdx);
+        String[] interfaces = ifaceCount == 0 ? EMPTY_INTERFACES : new String[ifaceCount];
+        for (int i = 0; i < ifaceCount; i++) {
+            interfaces[i] = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices,
+                    readUnsignedShort(bytes, ifacePos + i * 2));
+        }
+        DeobfRuntimeHelper.recordSuperHeader(thisName, new SuperHeader(superName, interfaces));
     }
 
     /**
@@ -429,11 +460,12 @@ public final class ClassFileScanner {
                 return false;
             }
             String superName = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, superIdx);
-            String[] interfaces = new String[ifaceCount];
+            String[] interfaces = ifaceCount == 0 ? EMPTY_INTERFACES : new String[ifaceCount];
             for (int i = 0; i < ifaceCount; i++) {
                 interfaces[i] = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices,
                         readUnsignedShort(bytes, ifacePos + i * 2));
             }
+            DeobfRuntimeHelper.recordSuperHeader(thisName, new SuperHeader(superName, interfaces));
             if (memberOwnerCheck.classHasMappings(thisName, superName, interfaces)) {
                 return false;
             }
@@ -847,14 +879,67 @@ public final class ClassFileScanner {
     private ClassFileScanner() {
     }
 
+    public static final String[] EMPTY_INTERFACES = new String[0];
+
     public static final class SuperHeader {
         public final String superName;
         public final String[] interfaces;
 
-        SuperHeader(String superName, String[] interfaces) {
+        public SuperHeader(String superName, String[] interfaces) {
             this.superName = superName;
-            this.interfaces = interfaces;
+            this.interfaces = interfaces != null ? interfaces : EMPTY_INTERFACES;
         }
+    }
+
+    /**
+     * Zero-allocation scan that returns the byte offset immediately following the constant pool,
+     * or {@code -1} if {@code bytes} is not a valid classfile header.
+     */
+    public static int findConstantPoolEnd(byte[] bytes) {
+        if (bytes == null || bytes.length < 16 || readInt(bytes, 0) != MAGIC) {
+            return -1;
+        }
+        int cpCount = readUnsignedShort(bytes, 8);
+        if (cpCount <= 1) {
+            return -1;
+        }
+        int pos = 10;
+        for (int i = 1; i < cpCount; i++) {
+            if (pos >= bytes.length) {
+                return -1;
+            }
+            int tag = bytes[pos++] & 0xFF;
+            switch (tag) {
+                case TAG_UTF8 -> {
+                    if (pos + 2 > bytes.length) return -1;
+                    int len = readUnsignedShort(bytes, pos);
+                    pos += 2 + len;
+                    if (pos > bytes.length) return -1;
+                }
+                case TAG_INTEGER, TAG_FLOAT, TAG_FIELDREF, TAG_METHODREF,
+                     TAG_INTERFACE_METHODREF, TAG_NAME_AND_TYPE, TAG_DYNAMIC, TAG_INVOKE_DYNAMIC -> {
+                    pos += 4;
+                    if (pos > bytes.length) return -1;
+                }
+                case TAG_LONG, TAG_DOUBLE -> {
+                    pos += 8;
+                    if (pos > bytes.length) return -1;
+                    i++;
+                }
+                case TAG_CLASS, TAG_STRING, TAG_METHOD_TYPE, TAG_MODULE, TAG_PACKAGE -> {
+                    pos += 2;
+                    if (pos > bytes.length) return -1;
+                }
+                case TAG_METHOD_HANDLE -> {
+                    pos += 3;
+                    if (pos > bytes.length) return -1;
+                }
+                default -> {
+                    return -1;
+                }
+            }
+        }
+        return pos;
     }
 
     public static final class DeobfScanResult {

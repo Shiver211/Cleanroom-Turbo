@@ -34,6 +34,7 @@ public final class DeobfRuntimeHelper {
 
     private static final ConcurrentHashMap<String, Boolean> HAS_MAPPING_CACHE = new ConcurrentHashMap<>(4096);
     private static final ConcurrentHashMap<String, ConcurrentHashMap<String, String>> STATIC_FIELD_DESC_CACHE = new ConcurrentHashMap<>(128);
+    private static final ConcurrentHashMap<String, ClassFileScanner.SuperHeader> SUPER_HEADER_CACHE = new ConcurrentHashMap<>(8192);
     private static final ThreadLocal<byte[]> CURRENT_RAW_INPUT = new ThreadLocal<>();
 
     public static byte[] enterTransform(byte[] rawBytes) {
@@ -90,6 +91,7 @@ public final class DeobfRuntimeHelper {
         fieldNameMaps = mergedFields;
         HAS_MAPPING_CACHE.clear();
         STATIC_FIELD_DESC_CACHE.clear();
+        SUPER_HEADER_CACHE.clear();
         for (String obf : keys) {
             HAS_MAPPING_CACHE.put(obf, Boolean.TRUE);
         }
@@ -168,8 +170,37 @@ public final class DeobfRuntimeHelper {
                 || internalName.startsWith("org/omg/");
     }
 
+    public static ClassFileScanner.SuperHeader getCachedSuperHeader(String internalName) {
+        if (internalName == null || internalName.isEmpty()) {
+            return null;
+        }
+        return SUPER_HEADER_CACHE.get(internalName);
+    }
+
+    public static void recordSuperHeader(String internalName, ClassFileScanner.SuperHeader header) {
+        if (internalName != null && !internalName.isEmpty() && header != null) {
+            SUPER_HEADER_CACHE.putIfAbsent(internalName, header);
+        }
+    }
+
+    public static void recordSuperHeader(String internalName, String superName, String[] interfaces) {
+        if (internalName != null && !internalName.isEmpty() && superName != null) {
+            if (!SUPER_HEADER_CACHE.containsKey(internalName)) {
+                SUPER_HEADER_CACHE.putIfAbsent(internalName, new ClassFileScanner.SuperHeader(superName, interfaces));
+            }
+        }
+    }
+
     public static ClassFileScanner.SuperHeader readSuperAndInterfaces(byte[] bytes) {
         return ClassFileScanner.readSuperAndInterfaces(bytes);
+    }
+
+    public static ClassFileScanner.SuperHeader readAndCacheSuperHeader(String internalName, byte[] bytes) {
+        ClassFileScanner.SuperHeader header = ClassFileScanner.readSuperAndInterfaces(bytes);
+        if (header != null && internalName != null && !internalName.isEmpty()) {
+            SUPER_HEADER_CACHE.putIfAbsent(internalName, header);
+        }
+        return header;
     }
 
     /**

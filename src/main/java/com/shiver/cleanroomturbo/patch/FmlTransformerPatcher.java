@@ -134,9 +134,14 @@ public final class FmlTransformerPatcher implements Opcodes {
         private static boolean patchSubscriptionMethod(MethodNode mn) {
             // Avoid compile-time constant folding so Shadow relocation of org.objectweb.asm does not rewrite the match target.
             String asmClassReader = String.join("/", "org", "objectweb", "asm", "ClassReader");
+            AbstractInsnNode newClassReader = null;
             MethodInsnNode getSuperCall = null;
             MethodInsnNode isAssignableCall = null;
             for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (newClassReader == null && insn.getOpcode() == NEW
+                        && insn instanceof TypeInsnNode tin && asmClassReader.equals(tin.desc)) {
+                    newClassReader = tin;
+                }
                 if (insn instanceof MethodInsnNode min) {
                     if (asmClassReader.equals(min.owner) && "getSuperName".equals(min.name)) {
                         getSuperCall = min;
@@ -145,9 +150,23 @@ public final class FmlTransformerPatcher implements Opcodes {
                     }
                 }
             }
-            if (getSuperCall == null || isAssignableCall == null) {
+            if (newClassReader == null || getSuperCall == null || isAssignableCall == null) {
                 return false;
             }
+            // Fast-skip non-Event classes BEFORE constructing `new ClassReader(basicClass)`
+            InsnList earlyGuard = new InsnList();
+            LabelNode needClassReader = new LabelNode();
+            earlyGuard.add(new VarInsnNode(ALOAD, 0));
+            earlyGuard.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/Object", "getClass", "()Ljava/lang/Class;", false));
+            earlyGuard.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/Class", "getClassLoader", "()Ljava/lang/ClassLoader;", false));
+            earlyGuard.add(new VarInsnNode(ALOAD, 3));
+            earlyGuard.add(new MethodInsnNode(INVOKESTATIC, HELPER, "checkEventBytesFast",
+                    "(Ljava/lang/ClassLoader;[B)I", false));
+            earlyGuard.add(new JumpInsnNode(IFNE, needClassReader));
+            earlyGuard.add(new VarInsnNode(ALOAD, 3));
+            earlyGuard.add(new InsnNode(ARETURN));
+            earlyGuard.add(needClassReader);
+            mn.instructions.insertBefore(newClassReader, earlyGuard);
             String asmClassWriter = String.join("/", "org", "objectweb", "asm", "ClassWriter");
             AbstractInsnNode newClassWriter = null;
             for (AbstractInsnNode insn = isAssignableCall.getNext(); insn != null; insn = insn.getNext()) {

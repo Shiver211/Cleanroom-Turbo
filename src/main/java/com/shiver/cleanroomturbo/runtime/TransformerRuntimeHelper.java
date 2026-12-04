@@ -21,6 +21,15 @@ public final class TransformerRuntimeHelper {
     private static final byte[] SIDE_CLIENT_BYTES = BytePatternMatcher.asciiBytes("CLIENT");
 
     private static final ConcurrentHashMap<String, Boolean> KNOWN_EVENT_SUPER = new ConcurrentHashMap<>(512);
+    private static final ThreadLocal<LastBytesScan> LAST_SCAN = ThreadLocal.withInitial(LastBytesScan::new);
+
+    private static final class LastBytesScan {
+        byte[] bytes;
+        int scanStart;
+        int scanEnd;
+        boolean headerParsed;
+        ClassFileScanner.SuperHeader header;
+    }
 
     static {
         KNOWN_EVENT_SUPER.put("java/lang/Object", Boolean.FALSE);
@@ -35,12 +44,39 @@ public final class TransformerRuntimeHelper {
     private TransformerRuntimeHelper() {
     }
 
+    private static LastBytesScan scanBounds(byte[] bytes) {
+        LastBytesScan last = LAST_SCAN.get();
+        if (last.bytes == bytes) {
+            return last;
+        }
+        int cpEnd = ClassFileScanner.findConstantPoolEnd(bytes);
+        last.bytes = bytes;
+        if (cpEnd > 10) {
+            last.scanStart = 10;
+            last.scanEnd = cpEnd;
+        } else {
+            last.scanStart = 0;
+            last.scanEnd = bytes.length;
+        }
+        last.headerParsed = false;
+        last.header = null;
+        return last;
+    }
+
     public static boolean containsSubscribeEvent(byte[] bytes) {
-        return BytePatternMatcher.containsBytes(bytes, SUBSCRIBE_EVENT_BYTES);
+        if (bytes == null || bytes.length < SUBSCRIBE_EVENT_BYTES.length) {
+            return false;
+        }
+        LastBytesScan bounds = scanBounds(bytes);
+        return BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SUBSCRIBE_EVENT_BYTES);
     }
 
     public static boolean containsSideOnly(byte[] bytes) {
-        return BytePatternMatcher.containsBytes(bytes, SIDE_ONLY_BYTES);
+        if (bytes == null || bytes.length < SIDE_ONLY_BYTES.length) {
+            return false;
+        }
+        LastBytesScan bounds = scanBounds(bytes);
+        return BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SIDE_ONLY_BYTES);
     }
 
     /**
@@ -49,16 +85,48 @@ public final class TransformerRuntimeHelper {
      * constant cannot be modified even if they have {@code @SideOnly(Side.CLIENT)}.
      */
     public static boolean containsOtherSideOnly(byte[] bytes, String currentSide) {
-        if (!BytePatternMatcher.containsBytes(bytes, SIDE_ONLY_BYTES)) {
+        if (bytes == null || bytes.length < SIDE_ONLY_BYTES.length) {
+            return false;
+        }
+        LastBytesScan bounds = scanBounds(bytes);
+        if (!BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SIDE_ONLY_BYTES)) {
             return false;
         }
         if ("CLIENT".equals(currentSide)) {
-            return BytePatternMatcher.containsBytes(bytes, SIDE_SERVER_BYTES);
+            return BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SIDE_SERVER_BYTES);
         }
         if ("SERVER".equals(currentSide)) {
-            return BytePatternMatcher.containsBytes(bytes, SIDE_CLIENT_BYTES);
+            return BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SIDE_CLIENT_BYTES);
         }
         return true;
+    }
+
+    /**
+     * Early check for {@code EventSubscriptionTransformer.transform} before constructing
+     * {@code new ClassReader(basicClass)}.
+     *
+     * @return {@code 0} if definitely not an {@code Event} subclass (safe to return {@code basicClass} immediately),
+     *         {@code 1} if confirmed {@code Event} subclass, {@code -1} if unknown
+     */
+    public static int checkEventBytesFast(ClassLoader loader, byte[] bytes) {
+        if (bytes == null || bytes.length < 16) {
+            return 0;
+        }
+        LastBytesScan last = LAST_SCAN.get();
+        ClassFileScanner.SuperHeader header;
+        if (last.bytes == bytes && last.headerParsed) {
+            header = last.header;
+        } else {
+            header = ClassFileScanner.readSuperAndInterfaces(bytes);
+            if (last.bytes == bytes) {
+                last.header = header;
+                last.headerParsed = true;
+            }
+        }
+        if (header == null || header.superName == null) {
+            return 0;
+        }
+        return checkEventSuperFast(loader, header.superName);
     }
 
     /**
@@ -116,11 +184,17 @@ public final class TransformerRuntimeHelper {
             }
             chain.add(cur);
 
-            byte[] bytes = readRawClassBytes(loader, cur);
-            if (bytes == null) {
-                return -1;
+            ClassFileScanner.SuperHeader header = DeobfRuntimeHelper.getCachedSuperHeader(cur);
+            if (header == null) {
+                byte[] bytes = readRawClassBytes(loader, cur);
+                if (bytes == null) {
+                    return -1;
+                }
+                header = ClassFileScanner.readSuperAndInterfaces(bytes);
+                if (header != null) {
+                    DeobfRuntimeHelper.recordSuperHeader(cur, header);
+                }
             }
-            ClassFileScanner.SuperHeader header = ClassFileScanner.readSuperAndInterfaces(bytes);
             if (header == null || header.superName == null) {
                 return -1;
             }

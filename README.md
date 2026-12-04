@@ -16,10 +16,15 @@ Standalone JVM `-javaagent` performance optimizer for **CleanroomLoader** (`Foun
 - **Transformer & Mod Discovery Acceleration**:
   - Constant-pool/byte pre-checks for `EventSubscriberTransformer` (`SubscribeEvent`) and allocation-free checks for `SideTransformer` (`SideOnly`) and `EventSubscriptionTransformer` (`java.*` superclasses).
   - Concurrent `ASMModParser` pre-parsing during `CleanroomModDiscoverer.exploreModCandidates` while preserving exact single-threaded registration order.
-- **Zero-Exception `EventBus.register` Acceleration**:
+- **Zero-Exception `EventBus.register` & Active-Container Context Acceleration**:
   - Replaces Cleanroom's `forceClassLoadingForDeclaredMethods` dummy probe and `supers.stream().map(getDeclaredMethod)` loop with a per-class `ClassValue` cache of `@SubscribeEvent`-annotated declared methods, eliminating tens of thousands of `NoSuchMethodException` stack traces during startup.
+  - Reads raw `LoadController.activeContainer` in `EventBus$ContextSetterEventListener` and hoists active mod container resolution out of `ForgeRegistry.sync`, eliminating redundant `StackWalker.walk()` calls.
+- **`ForgeRegistry` Iteration & Frozen Lookup Cache**:
+  - Caches flat values snapshots for `ForgeRegistry.iterator()` and serves frozen `getID`/`getIDRaw`/`getValue(int)`/`getRaw(int)` queries from a zero-boxing dense array and open-addressed hash table.
+- **Client Resource Pack & Missing-Resource Acceleration**:
+  - Uses stackless `FileNotFoundException` in `FallbackResourceManager`, direct string concatenation in `AbstractResourcePack.locationToName`, and a lock-free entry index in `FileResourcePack` to reduce `ZipFile.getEntry` contention across parallel model-loading workers.
 
 ## Installation
 1. Place `cleanroom-turbo.jar` outside `mods/` (e.g., `agents/cleanroom-turbo.jar` in your Minecraft / server working directory).
 2. Add `-javaagent:agents/cleanroom-turbo.jar` to your JVM arguments (`HMCL`, `Prism Launcher`, `PCLCE`, or Linux `start.sh`).
-3. Toggle modules or enable debug logs with `-Dcleanroomturbo.debug=true` and `-Dcleanroomturbo.<module>=false` (`classloader`, `cleanmix`, `deobf`, `transformers`, `discoverer`, `eventbus`).
+3. Toggle modules or enable debug logs with `-Dcleanroomturbo.debug=true` and `-Dcleanroomturbo.<module>=false` (`classloader`, `cleanmix`, `deobf`, `transformers`, `discoverer`, `eventbus`, `registry`, `resources`).

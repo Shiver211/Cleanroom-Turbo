@@ -18,13 +18,28 @@ public final class BytePatternMatcher {
      * Returns true if {@code haystack} contains the non-empty byte sequence {@code needle}.
      */
     public static boolean containsBytes(byte[] haystack, byte[] needle) {
-        if (haystack == null || needle == null || needle.length == 0 || haystack.length < needle.length) {
+        if (haystack == null) {
+            return false;
+        }
+        return containsBytes(haystack, 0, haystack.length, needle);
+    }
+
+    /**
+     * Returns true if {@code haystack[fromIndex..toIndex)} contains the non-empty byte sequence {@code needle}.
+     */
+    public static boolean containsBytes(byte[] haystack, int fromIndex, int toIndex, byte[] needle) {
+        if (haystack == null || needle == null || needle.length == 0) {
+            return false;
+        }
+        int start = Math.max(0, fromIndex);
+        int end = Math.min(haystack.length, toIndex);
+        int nLen = needle.length;
+        if (end - start < nLen) {
             return false;
         }
         byte first = needle[0];
-        int nLen = needle.length;
-        int maxStart = haystack.length - nLen;
-        for (int i = 0; i <= maxStart; i++) {
+        int maxStart = end - nLen;
+        for (int i = start; i <= maxStart; i++) {
             if (haystack[i] != first) {
                 while (++i <= maxStart && haystack[i] != first) {
                     // scan forward to next candidate start byte

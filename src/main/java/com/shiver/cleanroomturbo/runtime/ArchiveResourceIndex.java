@@ -85,18 +85,21 @@ public final class ArchiveResourceIndex {
         public final JarFile jarFile;
         public final URL jarFileUrl;
         public final String jarUrlPrefix;
+        public final String jarSpecPrefix;
         public final boolean isSigned;
 
         private final AtomicBoolean manifestLoaded = new AtomicBoolean(false);
         private volatile Manifest cachedManifest;
         private volatile boolean hasAnySealedEntries;
+        private volatile ZipFile unverifiedZip;
 
         JarSource(int order, File file, JarFile jarFile, URL jarFileUrl, boolean isSigned) {
             this.order = order;
             this.file = file;
             this.jarFile = jarFile;
             this.jarFileUrl = jarFileUrl;
-            this.jarUrlPrefix = "jar:" + jarFileUrl.toExternalForm() + "!/";
+            this.jarSpecPrefix = jarFileUrl.toExternalForm() + "!/";
+            this.jarUrlPrefix = "jar:" + this.jarSpecPrefix;
             this.isSigned = isSigned;
         }
 
@@ -149,7 +152,41 @@ public final class ArchiveResourceIndex {
         }
 
         public URL createEntryUrl(String cleanEntryPath) throws MalformedURLException {
-            return new URL(jarUrlPrefix + encodeJarPath(cleanEntryPath));
+            return new URL("jar", "", -1, jarSpecPrefix + encodeJarPath(cleanEntryPath));
+        }
+
+        /**
+         * Opens an entry stream without running {@code JarVerifier} signature hashing.
+         * Used only by {@code getClassBytes} / raw header inspection paths that never consume {@code CodeSigner[]}.
+         */
+        InputStream openUnverifiedStream(JarEntry entry) throws IOException {
+            if (!isSigned) {
+                return jarFile.getInputStream(entry);
+            }
+            ZipFile zf = this.unverifiedZip;
+            if (zf == null) {
+                synchronized (this) {
+                    zf = this.unverifiedZip;
+                    if (zf == null) {
+                        zf = new ZipFile(this.file);
+                        this.unverifiedZip = zf;
+                    }
+                }
+            }
+            java.util.zip.ZipEntry ze = zf.getEntry(entry.getRealName());
+            return ze != null ? zf.getInputStream(ze) : jarFile.getInputStream(entry);
+        }
+
+        void closeUnverifiedQuietly() {
+            ZipFile zf = this.unverifiedZip;
+            if (zf != null) {
+                this.unverifiedZip = null;
+                try {
+                    zf.close();
+                } catch (IOException ignored) {
+                    // ignore
+                }
+            }
         }
     }
 
@@ -601,7 +638,7 @@ public final class ArchiveResourceIndex {
             }
         }
         if (hit.jar != null) {
-            try (InputStream in = hit.jar.jarFile.getInputStream(hit.jarEntry)) {
+            try (InputStream in = hit.jar.openUnverifiedStream(hit.jarEntry)) {
                 return readStreamFully(in, hit.jarEntry.getSize());
             } catch (IOException ignored) {
                 return null;
@@ -668,7 +705,7 @@ public final class ArchiveResourceIndex {
         }
         if (hit.jar != null) {
             byte[] data;
-            try (InputStream in = hit.jar.jarFile.getInputStream(hit.jarEntry)) {
+            try (InputStream in = hit.jar.openUnverifiedStream(hit.jarEntry)) {
                 data = readStreamFully(in, hit.jarEntry.getSize());
             }
             if (resourceCache != null && data != null) {
@@ -769,6 +806,7 @@ public final class ArchiveResourceIndex {
             for (JarSource[] arr : dirToSources.values()) {
                 for (JarSource s : arr) {
                     unique.add(s.jarFile);
+                    s.closeUnverifiedQuietly();
                 }
             }
             for (JarFile jf : unique) {

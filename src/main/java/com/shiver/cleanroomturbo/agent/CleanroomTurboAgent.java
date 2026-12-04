@@ -20,6 +20,8 @@ public final class CleanroomTurboAgent {
                 + ", transformers=" + TurboConfig.isTransformersEnabled()
                 + ", discoverer=" + TurboConfig.isDiscovererEnabled()
                 + ", eventbus=" + TurboConfig.isEventBusEnabled()
+                + ", registry=" + TurboConfig.isRegistryEnabled()
+                + ", resources=" + TurboConfig.isResourcesEnabled()
                 + "]");
     }
 
