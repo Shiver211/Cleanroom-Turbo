@@ -16,8 +16,10 @@ Standalone JVM `-javaagent` performance optimizer for **CleanroomLoader** (`Foun
 - **Transformer & Mod Discovery Acceleration**:
   - Constant-pool/byte pre-checks for `EventSubscriberTransformer` (`SubscribeEvent`) and allocation-free checks for `SideTransformer` (`SideOnly`) and `EventSubscriptionTransformer` (`java.*` superclasses).
   - Concurrent `ASMModParser` pre-parsing during `CleanroomModDiscoverer.exploreModCandidates` while preserving exact single-threaded registration order.
+- **Zero-Exception `EventBus.register` Acceleration**:
+  - Replaces Cleanroom's `forceClassLoadingForDeclaredMethods` dummy probe and `supers.stream().map(getDeclaredMethod)` loop with a per-class `ClassValue` cache of `@SubscribeEvent`-annotated declared methods, eliminating tens of thousands of `NoSuchMethodException` stack traces during startup.
 
 ## Installation
 1. Place `cleanroom-turbo.jar` outside `mods/` (e.g., `agents/cleanroom-turbo.jar` in your Minecraft / server working directory).
 2. Add `-javaagent:agents/cleanroom-turbo.jar` to your JVM arguments (`HMCL`, `Prism Launcher`, `PCLCE`, or Linux `start.sh`).
-3. Toggle modules or enable debug logs with `-Dcleanroomturbo.debug=true` and `-Dcleanroomturbo.<module>=false` (`classloader`, `cleanmix`, `deobf`, `transformers`, `discoverer`).
+3. Toggle modules or enable debug logs with `-Dcleanroomturbo.debug=true` and `-Dcleanroomturbo.<module>=false` (`classloader`, `cleanmix`, `deobf`, `transformers`, `discoverer`, `eventbus`).

@@ -19,6 +19,7 @@ public final class CleanroomTurboAgent {
                 + ", deobf=" + TurboConfig.isDeobfEnabled()
                 + ", transformers=" + TurboConfig.isTransformersEnabled()
                 + ", discoverer=" + TurboConfig.isDiscovererEnabled()
+                + ", eventbus=" + TurboConfig.isEventBusEnabled()
                 + "]");
     }
 

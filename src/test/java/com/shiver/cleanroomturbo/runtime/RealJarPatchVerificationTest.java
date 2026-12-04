@@ -81,6 +81,8 @@ class RealJarPatchVerificationTest {
                     "com/cleanroommc/discovery/CleanroomModDiscoverer");
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/discovery/JarDiscoverer");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/eventhandler/EventBus");
         }
     }
 
@@ -154,6 +156,21 @@ class RealJarPatchVerificationTest {
             assertTrue(cn.methods.stream().anyMatch(m -> "apply".equals(m.name)
                             && "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".equals(m.desc)),
                     "Expected BiFunction.apply bridge on FMLDeobfuscatingRemapper");
+        }
+        if (internalName.endsWith("EventBus")) {
+            boolean foundFindSubscribe = cn.methods.stream()
+                    .filter(m -> "register".equals(m.name) && "(Ljava/lang/Object;)V".equals(m.desc))
+                    .flatMap(m -> java.util.stream.StreamSupport.stream(
+                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(insn -> insn instanceof MethodInsnNode min && "findSubscribeMethods".equals(min.name));
+            assertTrue(foundFindSubscribe, "Expected EventBusRuntimeHelper.findSubscribeMethods call in EventBus.register");
+            boolean stillForcesDummyMethod = cn.methods.stream()
+                    .filter(m -> "register".equals(m.name) && "(Ljava/lang/Object;)V".equals(m.desc))
+                    .flatMap(m -> java.util.stream.StreamSupport.stream(
+                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(insn -> insn instanceof org.objectweb.asm.tree.LdcInsnNode ldc
+                            && "forceClassLoadingForDeclaredMethods".equals(ldc.cst));
+            assertFalse(stillForcesDummyMethod, "forceClassLoadingForDeclaredMethods probe must be removed from EventBus.register");
         }
     }
 

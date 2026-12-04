@@ -4,6 +4,7 @@ import com.shiver.cleanroomturbo.patch.ActualClassLoaderPatcher;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
 import com.shiver.cleanroomturbo.patch.CleanroomUtilPatcher;
 import com.shiver.cleanroomturbo.patch.DeobfuscationPatcher;
+import com.shiver.cleanroomturbo.patch.EventBusPatcher;
 import com.shiver.cleanroomturbo.patch.FmlTransformerPatcher;
 import com.shiver.cleanroomturbo.patch.MixinProcessorPatcher;
 import com.shiver.cleanroomturbo.patch.ModDiscoveryPatcher;
@@ -44,7 +45,8 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
                 new FmlTransformerPatcher.SidePatcher(),
                 new FmlTransformerPatcher.SubscriptionPatcher(),
                 new ModDiscoveryPatcher.CleanroomDiscovererPatcher(),
-                new ModDiscoveryPatcher.JarDiscovererPatcher()
+                new ModDiscoveryPatcher.JarDiscovererPatcher(),
+                new EventBusPatcher()
         };
         Map.Entry<String, ClassPatcher>[] entries = new Map.Entry[all.length];
         Set<String> pending = ConcurrentHashMap.newKeySet(all.length);

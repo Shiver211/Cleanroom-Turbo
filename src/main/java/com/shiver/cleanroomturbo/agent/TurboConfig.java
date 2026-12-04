@@ -15,6 +15,7 @@ public final class TurboConfig {
     private static volatile boolean deobf = getBoolProp("cleanroomturbo.deobf", true);
     private static volatile boolean transformers = getBoolProp("cleanroomturbo.transformers", true);
     private static volatile boolean discoverer = getBoolProp("cleanroomturbo.discoverer", true);
+    private static volatile boolean eventbus = getBoolProp("cleanroomturbo.eventbus", true);
     private static volatile int discovererThreads = getIntProp("cleanroomturbo.discovererThreads",
             Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors())));
 
@@ -43,6 +44,9 @@ public final class TurboConfig {
         }
         if (parsed.containsKey("discoverer")) {
             discoverer = Boolean.parseBoolean(parsed.get("discoverer"));
+        }
+        if (parsed.containsKey("eventbus")) {
+            eventbus = Boolean.parseBoolean(parsed.get("eventbus"));
         }
         if (parsed.containsKey("discovererThreads")) {
             try {
@@ -109,6 +113,10 @@ public final class TurboConfig {
 
     public static boolean isDiscovererEnabled() {
         return discoverer;
+    }
+
+    public static boolean isEventBusEnabled() {
+        return eventbus;
     }
 
     public static int getDiscovererThreads() {
