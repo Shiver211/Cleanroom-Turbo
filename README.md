@@ -10,12 +10,14 @@ Standalone JVM `-javaagent` performance optimizer for **CleanroomLoader** (`Foun
 - **Fast `CleanMix` Metadata & Target Lookup**:
   - Caches `CleanroomUtil.findCompatibilityResource(IMixinConfigSource)` results by config source before filesystem `Files.isDirectory` checks.
   - Replaces repeated linear scans over all `MixinConfig` objects in `MixinProcessor.couldTransformClass` with an aggregated target set + package prefix trie.
+  - Preserves both original transformer dispatchers (including custom Foundation wrappers) and scopes nested Mixin bytecode inspections. `transformCache` only memoizes the three rewriting branches of the byte-for-byte verified Cleanroom 0.6.13-alpha `SoundEngineFixTransformer`, per instance with isolated byte snapshots. Unknown or modified transformers always run.
 - **Fast `DeobfuscationTransformer` & `FMLDeobfuscatingRemapper`**:
   - Skips JDK / boot library types in `findAndMergeSuperMaps` and shares empty super-maps with zero `HashMap` / `ImmutableMap` allocations.
   - Uses a lightweight class header/constant-pool scanner for inheritance lookup and fast-skips full `ClassReader(EXPAND_FRAMES)` / `ClassWriter(COMPUTE_MAXS)` rewrites for classes with zero remappable symbols or `net/minecraft/` references.
 - **Transformer & Mod Discovery Acceleration**:
   - Constant-pool/byte pre-checks for `EventSubscriberTransformer` (`SubscribeEvent`) and allocation-free checks for `SideTransformer` (`SideOnly`) and `EventSubscriptionTransformer` (`java.*` superclasses).
-  - Concurrent `ASMModParser` pre-parsing during `CleanroomModDiscoverer.exploreModCandidates` while preserving exact single-threaded registration order.
+  - Early discovery reads JARs and prefilters class bytes in parallel. On cache misses it parses metadata and matching classes on the loading thread using Forge's own parser, preserving nested annotations and ID order. Unsigned JAR and external `.meta` contents are fingerprinted with SHA-256; complete cache files are atomically published to `cache/cleanroom-turbo/early-discovery-v2.cache`.
+  - Concurrent `ASMModParser` pre-parsing during `CleanroomModDiscoverer.exploreModCandidates` with reusable read buffers and the original registration order. Both stages leave signed archives to the original discoverer.
 - **Zero-Exception `EventBus.register` & Active-Container Context Acceleration**:
   - Replaces Cleanroom's `forceClassLoadingForDeclaredMethods` dummy probe and `supers.stream().map(getDeclaredMethod)` loop with a per-class `ClassValue` cache of `@SubscribeEvent`-annotated declared methods, eliminating tens of thousands of `NoSuchMethodException` stack traces during startup.
   - Reads raw `LoadController.activeContainer` in `EventBus$ContextSetterEventListener` and hoists active mod container resolution out of `ForgeRegistry.sync`, eliminating redundant `StackWalker.walk()` calls.
@@ -27,4 +29,7 @@ Standalone JVM `-javaagent` performance optimizer for **CleanroomLoader** (`Foun
 ## Installation
 1. Place `cleanroom-turbo.jar` outside `mods/` (e.g., `agents/cleanroom-turbo.jar` in your Minecraft / server working directory).
 2. Add `-javaagent:agents/cleanroom-turbo.jar` to your JVM arguments (`HMCL`, `Prism Launcher`, `PCLCE`, or Linux `start.sh`).
-3. Toggle modules or enable debug logs with `-Dcleanroomturbo.debug=true` and `-Dcleanroomturbo.<module>=false` (`classloader`, `cleanmix`, `deobf`, `transformers`, `discoverer`, `eventbus`, `registry`, `resources`).
+3. Toggle modules or enable debug logs with `-Dcleanroomturbo.debug=true` and `-Dcleanroomturbo.<module>=false` (`classloader`, `cleanmix`, `deobf`, `transformers`, `discoverer`, `discoveryCache`, `transformCache`, `eventbus`, `registry`, `resources`), or set cache path with `-Dcleanroomturbo.cacheDir=<path>`.
+
+## Verification
+Run `./gradlew test shadowJar`. For real-JAR regression tests, set `CLEANROOM_TURBO_TEST_LIBS` to a PrismLauncher `libraries` directory containing Foundation 0.19.11, Cleanroom 0.6.13-alpha and CleanMix 0.7.2. Tests use the default Windows PrismLauncher directory when unset and skip those integrations if the JARs are absent.

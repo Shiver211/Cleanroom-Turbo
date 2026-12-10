@@ -7,10 +7,12 @@ import com.shiver.cleanroomturbo.patch.DeobfuscationPatcher;
 import com.shiver.cleanroomturbo.patch.EventBusPatcher;
 import com.shiver.cleanroomturbo.patch.FmlTransformerPatcher;
 import com.shiver.cleanroomturbo.patch.ForgeRegistryPatcher;
+import com.shiver.cleanroomturbo.patch.FoundationBytecodeProviderPatcher;
 import com.shiver.cleanroomturbo.patch.LoadContextPatcher;
 import com.shiver.cleanroomturbo.patch.MixinProcessorPatcher;
 import com.shiver.cleanroomturbo.patch.ModDiscoveryPatcher;
 import com.shiver.cleanroomturbo.patch.ResourcePackPatcher;
+import com.shiver.cleanroomturbo.patch.SoundTransformerPatcher;
 
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
@@ -42,6 +44,8 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
                 new ActualClassLoaderPatcher(),
                 new CleanroomUtilPatcher(),
                 new MixinProcessorPatcher(),
+                new FoundationBytecodeProviderPatcher(),
+                new SoundTransformerPatcher(),
                 new DeobfuscationPatcher.TransformerPatcher(),
                 new DeobfuscationPatcher.RemapperPatcher(),
                 new FmlTransformerPatcher.SubscriberPatcher(),

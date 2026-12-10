@@ -28,6 +28,8 @@ public final class ModDiscoveryPatcher implements Opcodes {
     private static final String HELPER = "com/shiver/cleanroomturbo/runtime/ModDiscoveryRuntimeHelper";
     private static final String PRE_SCANNED = HELPER + "$PreScannedJar";
     private static final String PARSED_ENTRY = HELPER + "$ParsedEntry";
+    private static final String EARLY_SCANNED = HELPER + "$EarlyScannedJar";
+    private static final String DISCOVERED_MOD = "com/cleanroommc/discovery/DiscoveredMod";
 
     private ModDiscoveryPatcher() {
     }
@@ -46,6 +48,10 @@ public final class ModDiscoveryPatcher implements Opcodes {
         @Override
         public byte[] patch(ClassLoader loader, byte[] basicClass) {
             ClassNode cn = ClassPatcher.readTree(basicClass);
+            boolean patchedExplore = false;
+            boolean patchedDiscover = false;
+            boolean patchedScan = false;
+
             for (MethodNode mn : java.util.List.copyOf(cn.methods)) {
                 if ("exploreModCandidates".equals(mn.name)
                         && "(Ljava/util/List;Ljava/util/List;)Ljava/util/List;".equals(mn.desc)) {
@@ -66,11 +72,211 @@ public final class ModDiscoveryPatcher implements Opcodes {
                             mn.instructions.insertBefore(insn, clr);
                         }
                     }
-                    TurboConfig.debugLog("Patched " + TARGET_DISCOVERER);
-                    return ClassPatcher.writeFrames(loader, cn);
+                    patchedExplore = true;
+                } else if ("discover".equals(mn.name) && "()V".equals(mn.desc)) {
+                    patchedDiscover = patchDiscoverMethod(mn);
+                } else if ("scan".equals(mn.name) && "(Ljava/io/File;)V".equals(mn.desc)) {
+                    patchedScan = patchScanMethod(cn, mn);
                 }
             }
-            return null;
+
+            if (!patchedExplore && !(patchedDiscover && patchedScan)) {
+                return null;
+            }
+            TurboConfig.debugLog("Patched " + TARGET_DISCOVERER
+                    + " (explore=" + patchedExplore + ", earlyDiscover=" + (patchedDiscover && patchedScan) + ")");
+            return ClassPatcher.writeFrames(loader, cn);
+        }
+
+        private static boolean patchDiscoverMethod(MethodNode mn) {
+            // Insert ModDiscoveryRuntimeHelper.preScanEarlyDiscovery(
+            //     LibraryManager.getCandidates(), Launch.classLoader.getURLs(),
+            //     LibraryManager.DISABLE_EXTERNAL_MANIFEST, ModContainerFactory.modTypes,
+            //     this.getClass().getClassLoader())
+            // right before the first LibraryManager.getCandidates() call (so startNs timer covers it).
+            MethodInsnNode getCandidatesCall = null;
+            for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn instanceof MethodInsnNode min
+                        && "net/minecraftforge/fml/relauncher/libraries/LibraryManager".equals(min.owner)
+                        && "getCandidates".equals(min.name)
+                        && "()Ljava/util/List;".equals(min.desc)) {
+                    getCandidatesCall = min;
+                    break;
+                }
+            }
+            if (getCandidatesCall == null) {
+                return false;
+            }
+
+            InsnList pre = new InsnList();
+            pre.add(new MethodInsnNode(INVOKESTATIC,
+                    "net/minecraftforge/fml/relauncher/libraries/LibraryManager",
+                    "getCandidates", "()Ljava/util/List;", false));
+            pre.add(new FieldInsnNode(GETSTATIC,
+                    "net/minecraft/launchwrapper/Launch", "classLoader",
+                    "Lnet/minecraft/launchwrapper/LaunchClassLoader;"));
+            pre.add(new MethodInsnNode(INVOKEVIRTUAL,
+                    "net/minecraft/launchwrapper/LaunchClassLoader",
+                    "getURLs", "()[Ljava/net/URL;", false));
+            pre.add(new FieldInsnNode(GETSTATIC,
+                    "net/minecraftforge/fml/relauncher/libraries/LibraryManager",
+                    "DISABLE_EXTERNAL_MANIFEST", "Z"));
+            pre.add(new FieldInsnNode(GETSTATIC,
+                    "net/minecraftforge/fml/common/ModContainerFactory",
+                    "modTypes", "Ljava/util/Map;"));
+            pre.add(new VarInsnNode(ALOAD, 0));
+            pre.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/Object", "getClass", "()Ljava/lang/Class;", false));
+            pre.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/Class", "getClassLoader", "()Ljava/lang/ClassLoader;", false));
+            pre.add(new MethodInsnNode(INVOKESTATIC, HELPER, "preScanEarlyDiscovery",
+                    "(Ljava/util/List;[Ljava/net/URL;ZLjava/util/Map;Ljava/lang/ClassLoader;)V", false));
+            mn.instructions.insertBefore(getCandidatesCall, pre);
+
+            for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                int op = insn.getOpcode();
+                if (op == RETURN || op == ATHROW) {
+                    InsnList clr = new InsnList();
+                    clr.add(new MethodInsnNode(INVOKESTATIC, HELPER, "clearEarlyScanned", "()V", false));
+                    mn.instructions.insertBefore(insn, clr);
+                }
+            }
+            return true;
+        }
+
+        private static boolean patchScanMethod(ClassNode cn, MethodNode mn) {
+            // Find `ALOAD 2; INVOKESTATIC CleanroomModDiscoverer.isArchive(Ljava/io/File;)Z`
+            // right after `if (discoveredFiles.get(absFile) != null) return;`
+            AbstractInsnNode anchor = null;
+            for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+                if (insn instanceof MethodInsnNode min
+                        && TARGET_DISCOVERER.equals(min.owner)
+                        && "isArchive".equals(min.name)
+                        && "(Ljava/io/File;)Z".equals(min.desc)) {
+                    AbstractInsnNode prev = min.getPrevious();
+                    while (prev != null && prev.getOpcode() < 0) {
+                        prev = prev.getPrevious();
+                    }
+                    if (prev instanceof VarInsnNode vn && vn.getOpcode() == ALOAD && vn.var == 2) {
+                        anchor = prev;
+                        break;
+                    }
+                }
+            }
+            if (anchor == null) {
+                return false;
+            }
+
+            addApplyEarlyScannedHelper(cn);
+
+            InsnList check = new InsnList();
+            LabelNode miss = new LabelNode();
+            check.add(new VarInsnNode(ALOAD, 2)); // absFile
+            check.add(new MethodInsnNode(INVOKESTATIC, HELPER, "takeEarlyScanned",
+                    "(Ljava/io/File;)L" + EARLY_SCANNED + ";", false));
+            check.add(new InsnNode(DUP));
+            check.add(new JumpInsnNode(IFNULL, miss));
+            check.add(new VarInsnNode(ALOAD, 0)); // this
+            check.add(new InsnNode(SWAP));        // [this, pre]
+            check.add(new VarInsnNode(ALOAD, 2)); // [this, pre, absFile]
+            check.add(new InsnNode(SWAP));        // [this, absFile, pre]
+            check.add(new MethodInsnNode(INVOKESPECIAL, TARGET_DISCOVERER, "ct$applyEarlyScanned",
+                    "(Ljava/io/File;L" + EARLY_SCANNED + ";)V", false));
+            check.add(new InsnNode(RETURN));
+            check.add(miss);
+            check.add(new InsnNode(POP));
+
+            mn.instructions.insertBefore(anchor, check);
+            return true;
+        }
+
+        private static void addApplyEarlyScannedHelper(ClassNode cn) {
+            for (MethodNode m : cn.methods) {
+                if ("ct$applyEarlyScanned".equals(m.name)) {
+                    return;
+                }
+            }
+            MethodVisitor mv = cn.visitMethod(ACC_PRIVATE, "ct$applyEarlyScanned",
+                    "(Ljava/io/File;L" + EARLY_SCANNED + ";)V", null, null);
+            mv.visitCode();
+
+            // for (String modId : pre.modIds) { if (this.recordMod(modId, absFile)) return; }
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "modIds", "Ljava/util/List;");
+            mv.visitMethodInsn(INVOKEINTERFACE, "java/util/List", "iterator", "()Ljava/util/Iterator;", true);
+            mv.visitVarInsn(ASTORE, 3);
+
+            Label loop = new Label();
+            Label afterLoop = new Label();
+            mv.visitLabel(loop);
+            mv.visitVarInsn(ALOAD, 3);
+            mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Iterator", "hasNext", "()Z", true);
+            mv.visitJumpInsn(IFEQ, afterLoop);
+            mv.visitVarInsn(ALOAD, 3);
+            mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Iterator", "next", "()Ljava/lang/Object;", true);
+            mv.visitTypeInsn(CHECKCAST, "java/lang/String");
+            mv.visitVarInsn(ASTORE, 4);
+
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitVarInsn(ALOAD, 4);
+            mv.visitVarInsn(ALOAD, 1);
+            mv.visitMethodInsn(INVOKESPECIAL, TARGET_DISCOVERER, "recordMod",
+                    "(Ljava/lang/String;Ljava/io/File;)Z", false);
+            mv.visitJumpInsn(IFEQ, loop);
+            mv.visitInsn(RETURN);
+
+            // DiscoveredMod dm = new DiscoveredMod(absFile, pre.manifestAttrs, pre.modIds, pre.modType,
+            //     pre.hasMixins, pre.forceLoadAsMod, pre.containsFmlMod, pre.corePlugin, pre.tweakClass);
+            mv.visitLabel(afterLoop);
+            mv.visitTypeInsn(NEW, DISCOVERED_MOD);
+            mv.visitInsn(DUP);
+            mv.visitVarInsn(ALOAD, 1);
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "manifestAttrs", "Ljava/util/jar/Attributes;");
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "modIds", "Ljava/util/List;");
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "modType", "Ljava/lang/String;");
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "hasMixins", "Z");
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "forceLoadAsMod", "Z");
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "containsFmlMod", "Z");
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "corePlugin", "Ljava/lang/String;");
+            mv.visitVarInsn(ALOAD, 2);
+            mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "tweakClass", "Ljava/lang/String;");
+            mv.visitMethodInsn(INVOKESPECIAL, DISCOVERED_MOD, "<init>",
+                    "(Ljava/io/File;Ljava/util/jar/Attributes;Ljava/util/List;Ljava/lang/String;ZZZLjava/lang/String;Ljava/lang/String;)V",
+                    false);
+            mv.visitVarInsn(ASTORE, 4);
+
+            // this.discoveredFiles.put(absFile, dm);
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitFieldInsn(GETFIELD, TARGET_DISCOVERER, "discoveredFiles", "Ljava/util/Map;");
+            mv.visitVarInsn(ALOAD, 1);
+            mv.visitVarInsn(ALOAD, 4);
+            mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Map", "put",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", true);
+            mv.visitInsn(POP);
+
+            // if (!this.hasForgeMods && "FML".equals(dm.modType())) this.hasForgeMods = true;
+            Label done = new Label();
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitFieldInsn(GETFIELD, TARGET_DISCOVERER, "hasForgeMods", "Z");
+            mv.visitJumpInsn(IFNE, done);
+            mv.visitLdcInsn("FML");
+            mv.visitVarInsn(ALOAD, 4);
+            mv.visitMethodInsn(INVOKEVIRTUAL, DISCOVERED_MOD, "modType", "()Ljava/lang/String;", false);
+            mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "equals", "(Ljava/lang/Object;)Z", false);
+            mv.visitJumpInsn(IFEQ, done);
+            mv.visitVarInsn(ALOAD, 0);
+            mv.visitInsn(ICONST_1);
+            mv.visitFieldInsn(PUTFIELD, TARGET_DISCOVERER, "hasForgeMods", "Z");
+
+            mv.visitLabel(done);
+            mv.visitInsn(RETURN);
+            mv.visitMaxs(11, 5);
+            mv.visitEnd();
         }
     }
 

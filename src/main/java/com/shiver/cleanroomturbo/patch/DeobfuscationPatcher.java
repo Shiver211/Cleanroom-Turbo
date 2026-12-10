@@ -14,6 +14,7 @@ import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TryCatchBlockNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
 
@@ -36,6 +37,34 @@ public final class DeobfuscationPatcher implements Opcodes {
     private static final String HEADER = "com/shiver/cleanroomturbo/runtime/ClassFileScanner$SuperHeader";
 
     private DeobfuscationPatcher() {
+    }
+
+    /** Scope the raw input without replacing the caller's dispatcher, returns or exception policy. */
+    static boolean scopeRawTransform(MethodNode method) {
+        if ((method.access & (ACC_STATIC | ACC_ABSTRACT | ACC_NATIVE)) != 0) return false;
+        int previous = method.maxLocals++;
+        LabelNode start = new LabelNode(), success = new LabelNode(), failure = new LabelNode();
+        for (AbstractInsnNode insn : method.instructions.toArray()) {
+            if (insn.getOpcode() == ARETURN) {
+                // All normal exits carry the byte[] on the operand stack.
+                method.instructions.set(insn, new JumpInsnNode(GOTO, success));
+            }
+        }
+        InsnList enter = new InsnList();
+        enter.add(new VarInsnNode(ALOAD, 3));
+        enter.add(new MethodInsnNode(INVOKESTATIC, HELPER, "enterTransform", "([B)[B", false));
+        enter.add(new VarInsnNode(ASTORE, previous));
+        enter.add(start);
+        method.instructions.insert(enter);
+        for (LabelNode exit : new LabelNode[]{success, failure}) {
+            method.instructions.add(exit);
+            method.instructions.add(new VarInsnNode(ALOAD, previous));
+            method.instructions.add(new MethodInsnNode(INVOKESTATIC, HELPER, "exitTransform", "([B)V", false));
+            method.instructions.add(new InsnNode(exit == success ? ARETURN : ATHROW));
+        }
+        // Append last: original handlers must retain precedence over this finally block.
+        method.tryCatchBlocks.add(new TryCatchBlockNode(start, success, failure, null));
+        return true;
     }
 
     public static final class TransformerPatcher implements ClassPatcher {

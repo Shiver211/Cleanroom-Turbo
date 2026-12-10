@@ -35,7 +35,6 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
     public static final String TARGET = "top/outlands/foundation/boot/ActualClassLoader";
     private static final String INDEX_CLASS = "com/shiver/cleanroomturbo/runtime/ArchiveResourceIndex";
     private static final String RESOLVED_CLASS = INDEX_CLASS + "$ResolvedClassBytes";
-    private static final String DEOBF_HELPER = "com/shiver/cleanroomturbo/runtime/DeobfRuntimeHelper";
 
     @Override
     public String targetInternalName() {
@@ -82,7 +81,7 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
                 modified |= hasFindClass;
             } else if ("runTransformers".equals(mn.name)
                     && "(Ljava/lang/String;Ljava/lang/String;[B)[B".equals(mn.desc)) {
-                hasRunTransformers = patchRunTransformers(mn);
+                hasRunTransformers = DeobfuscationPatcher.scopeRawTransform(mn);
                 modified |= hasRunTransformers;
             } else if ("findResources".equals(mn.name) && "(Ljava/lang/String;)Ljava/util/Enumeration;".equals(mn.desc)) {
                 hasFindResources = true;
@@ -323,57 +322,6 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         mv.visitInsn(ARETURN);
 
         mv.visitMaxs(3, 6);
-        mv.visitEnd();
-        return true;
-    }
-
-    /**
-     * Records the pre-transformer raw class bytes around {@code runTransformers} so
-     * {@code DeobfuscationTransformer} can detect classes already modified by upstream coremods
-     * (some of which emit stale {@code max_stack} and rely on {@code ClassWriter.COMPUTE_MAXS}).
-     */
-    private static boolean patchRunTransformers(MethodNode mn) {
-        mn.instructions.clear();
-        mn.tryCatchBlocks.clear();
-        mn.localVariables = null;
-
-        MethodVisitor mv = mn;
-        mv.visitCode();
-
-        Label tryStart = new Label();
-        Label tryEnd = new Label();
-        Label catchStart = new Label();
-        mv.visitTryCatchBlock(tryStart, tryEnd, catchStart, null);
-
-        mv.visitVarInsn(ALOAD, 3);
-        mv.visitMethodInsn(INVOKESTATIC, DEOBF_HELPER, "enterTransform", "([B)[B", false);
-        mv.visitVarInsn(ASTORE, 4);
-
-        mv.visitLabel(tryStart);
-        mv.visitFieldInsn(GETSTATIC, TARGET, "transformerHolder", "Ltop/outlands/foundation/boot/TransformerHolder;");
-        mv.visitFieldInsn(GETFIELD, "top/outlands/foundation/boot/TransformerHolder", "runTransformersFunction",
-                "Ltop/outlands/foundation/function/TransformerFunction;");
-        mv.visitVarInsn(ALOAD, 1);
-        mv.visitVarInsn(ALOAD, 2);
-        mv.visitVarInsn(ALOAD, 3);
-        mv.visitMethodInsn(INVOKEINTERFACE, "top/outlands/foundation/function/TransformerFunction", "apply",
-                "(Ljava/lang/String;Ljava/lang/String;[B)[B", true);
-        mv.visitVarInsn(ASTORE, 5);
-        mv.visitLabel(tryEnd);
-
-        mv.visitVarInsn(ALOAD, 4);
-        mv.visitMethodInsn(INVOKESTATIC, DEOBF_HELPER, "exitTransform", "([B)V", false);
-        mv.visitVarInsn(ALOAD, 5);
-        mv.visitInsn(ARETURN);
-
-        mv.visitLabel(catchStart);
-        mv.visitVarInsn(ASTORE, 5);
-        mv.visitVarInsn(ALOAD, 4);
-        mv.visitMethodInsn(INVOKESTATIC, DEOBF_HELPER, "exitTransform", "([B)V", false);
-        mv.visitVarInsn(ALOAD, 5);
-        mv.visitInsn(ATHROW);
-
-        mv.visitMaxs(4, 6);
         mv.visitEnd();
         return true;
     }

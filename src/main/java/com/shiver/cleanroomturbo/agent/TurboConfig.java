@@ -15,11 +15,14 @@ public final class TurboConfig {
     private static volatile boolean deobf = getBoolProp("cleanroomturbo.deobf", true);
     private static volatile boolean transformers = getBoolProp("cleanroomturbo.transformers", true);
     private static volatile boolean discoverer = getBoolProp("cleanroomturbo.discoverer", true);
+    private static volatile boolean discoveryCache = getBoolProp("cleanroomturbo.discoveryCache", true);
+    private static volatile boolean transformCache = getBoolProp("cleanroomturbo.transformCache", true);
     private static volatile boolean eventbus = getBoolProp("cleanroomturbo.eventbus", true);
     private static volatile boolean registry = getBoolProp("cleanroomturbo.registry", true);
     private static volatile boolean resources = getBoolProp("cleanroomturbo.resources", true);
+    private static volatile String cacheDir = System.getProperty("cleanroomturbo.cacheDir", "cache/cleanroom-turbo");
     private static volatile int discovererThreads = getIntProp("cleanroomturbo.discovererThreads",
-            Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors())));
+            Math.max(2, Math.min(16, Runtime.getRuntime().availableProcessors())));
 
     private TurboConfig() {
     }
@@ -46,6 +49,15 @@ public final class TurboConfig {
         }
         if (parsed.containsKey("discoverer")) {
             discoverer = Boolean.parseBoolean(parsed.get("discoverer"));
+        }
+        if (parsed.containsKey("discoveryCache")) {
+            discoveryCache = Boolean.parseBoolean(parsed.get("discoveryCache"));
+        }
+        if (parsed.containsKey("transformCache")) {
+            transformCache = Boolean.parseBoolean(parsed.get("transformCache"));
+        }
+        if (parsed.containsKey("cacheDir") && !parsed.get("cacheDir").isBlank()) {
+            cacheDir = parsed.get("cacheDir");
         }
         if (parsed.containsKey("eventbus")) {
             eventbus = Boolean.parseBoolean(parsed.get("eventbus"));
@@ -121,6 +133,18 @@ public final class TurboConfig {
 
     public static boolean isDiscovererEnabled() {
         return discoverer;
+    }
+
+    public static boolean isDiscoveryCacheEnabled() {
+        return discoverer && discoveryCache;
+    }
+
+    public static boolean isTransformCacheEnabled() {
+        return classloader && cleanmix && transformCache;
+    }
+
+    public static String getCacheDir() {
+        return cacheDir;
     }
 
     public static boolean isEventBusEnabled() {

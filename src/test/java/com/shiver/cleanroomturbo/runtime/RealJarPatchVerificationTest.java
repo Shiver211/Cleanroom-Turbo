@@ -12,7 +12,6 @@ import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.util.CheckClassAdapter;
 
 import java.io.ByteArrayOutputStream;
-import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
@@ -31,36 +30,16 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RealJarPatchVerificationTest {
 
-    private static final String PRISM_LIBS =
-            "C:/Users/Shiver211/AppData/Roaming/PrismLauncher/libraries/";
-    private static final Path FOUNDATION_JAR =
-            Path.of(PRISM_LIBS + "top/outlands/foundation/0.19.11/foundation-0.19.11.jar");
-    private static final Path CLEANROOM_JAR =
-            Path.of(PRISM_LIBS + "com/cleanroommc/cleanroom/0.6.13-alpha/cleanroom-0.6.13-alpha.jar");
-    private static final Path CLEANMIX_JAR =
-            Path.of(PRISM_LIBS + "com/cleanroommc/cleanmix/0.7.2/cleanmix-0.7.2.jar");
+    private static final Path PRISM_LIBS = Path.of(System.getenv().getOrDefault("CLEANROOM_TURBO_TEST_LIBS",
+            Path.of(System.getProperty("user.home"), "AppData", "Roaming", "PrismLauncher", "libraries").toString()));
+    private static final Path FOUNDATION_JAR = PRISM_LIBS.resolve("top/outlands/foundation/0.19.11/foundation-0.19.11.jar");
+    private static final Path CLEANROOM_JAR = PRISM_LIBS.resolve("com/cleanroommc/cleanroom/0.6.13-alpha/cleanroom-0.6.13-alpha.jar");
+    private static final Path CLEANMIX_JAR = PRISM_LIBS.resolve("com/cleanroommc/cleanmix/0.7.2/cleanmix-0.7.2.jar");
 
     @Test
     void verifyAllTargetPatchesAgainstRealCleanroomJars() throws Exception {
-        Assumptions.assumeTrue(Files.isRegularFile(FOUNDATION_JAR));
-        Assumptions.assumeTrue(Files.isRegularFile(CLEANROOM_JAR));
-        Assumptions.assumeTrue(Files.isRegularFile(CLEANMIX_JAR));
-
         TurboClassFileTransformer transformer = new TurboClassFileTransformer();
-        List<URL> urls = new java.util.ArrayList<>();
-        try (var stream = Files.walk(Path.of(PRISM_LIBS))) {
-            stream.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith(".jar"))
-                    .forEach(p -> {
-                        try {
-                            urls.add(p.toUri().toURL());
-                        } catch (Exception ignored) {
-                        }
-                    });
-        }
-        // Also add minecraft client jars if present
-        addIfPresent(urls, "C:/Users/Shiver211/AppData/Roaming/PrismLauncher/libraries/com/mojang/patchy/1.3.9/patchy-1.3.9.jar");
-
-        try (URLClassLoader verifyLoader = new URLClassLoader(urls.toArray(new URL[0]), getClass().getClassLoader())) {
+        try (URLClassLoader verifyLoader = gameLibraries()) {
             verifyTarget(transformer, verifyLoader, FOUNDATION_JAR,
                     "top/outlands/foundation/boot/ActualClassLoader");
             verifyTarget(transformer, verifyLoader, CLEANMIX_JAR,
@@ -68,9 +47,13 @@ class RealJarPatchVerificationTest {
             verifyTarget(transformer, verifyLoader, CLEANMIX_JAR,
                     "org/spongepowered/asm/mixin/transformer/MixinProcessor");
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "com/cleanroommc/cleanmix/service/FoundationBytecodeProvider");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/DeobfuscationTransformer");
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/deobf/FMLDeobfuscatingRemapper");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/asm/transformers/SoundEngineFixTransformer");
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/EventSubscriberTransformer");
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
@@ -93,6 +76,25 @@ class RealJarPatchVerificationTest {
                     "net/minecraftforge/registries/ForgeRegistry");
             verifyGroovyScriptWovenForgeRegistry(transformer, verifyLoader);
         }
+    }
+
+    static URLClassLoader gameLibraries() throws IOException {
+        Assumptions.assumeTrue(Files.isRegularFile(FOUNDATION_JAR));
+        Assumptions.assumeTrue(Files.isRegularFile(CLEANROOM_JAR));
+        Assumptions.assumeTrue(Files.isRegularFile(CLEANMIX_JAR));
+
+        List<URL> urls = new java.util.ArrayList<>();
+        for (Path target : List.of(FOUNDATION_JAR, CLEANROOM_JAR, CLEANMIX_JAR)) urls.add(target.toUri().toURL());
+        try (var stream = Files.walk(PRISM_LIBS)) {
+            stream.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith(".jar"))
+                    .forEach(p -> {
+                        try {
+                            urls.add(p.toUri().toURL());
+                        } catch (Exception ignored) {
+                        }
+                    });
+        }
+        return new URLClassLoader(urls.toArray(new URL[0]), RealJarPatchVerificationTest.class.getClassLoader());
     }
 
     private static void verifyGroovyScriptWovenForgeRegistry(
@@ -170,6 +172,13 @@ class RealJarPatchVerificationTest {
         }
     }
 
+    private static long calls(ClassNode cn, String method, String owner, String name) {
+        return cn.methods.stream().filter(m -> method.equals(m.name))
+                .flatMap(m -> java.util.Arrays.stream(m.instructions.toArray()))
+                .filter(i -> i instanceof MethodInsnNode call && name.equals(call.name)
+                        && (owner == null || owner.equals(call.owner))).count();
+    }
+
     private static void verifyTarget(TurboClassFileTransformer transformer, ClassLoader loader,
                                      Path jarPath, String internalName) throws IOException {
         byte[] orig = readEntry(jarPath, internalName + ".class");
@@ -232,6 +241,33 @@ class RealJarPatchVerificationTest {
                             java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
                     .anyMatch(insn -> insn instanceof MethodInsnNode min && "enterTransform".equals(min.name));
             assertTrue(foundEnterTransform, "Expected DeobfRuntimeHelper.enterTransform guard in ActualClassLoader.runTransformers");
+            assertEquals(1, calls(cn, "runTransformers", "top/outlands/foundation/function/TransformerFunction", "apply"));
+            assertEquals(0, calls(cn, "runTransformers", null, "tryReplay"));
+        }
+        if (internalName.endsWith("FoundationBytecodeProvider")) {
+            assertEquals(1, calls(cn, "applyTransformers", null, "enterTransform"));
+            assertEquals(1, calls(cn, "applyTransformers", null, "transformClassBytes"));
+            assertEquals(1, calls(cn, "applyTransformers", null, "addTransformerExclusion"));
+            assertEquals(0, calls(cn, "applyTransformers", null, "applyForMixin"));
+        }
+        if (internalName.endsWith("SoundEngineFixTransformer")) {
+            assertEquals(3, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/TransformSnapshot", "lookup"));
+        }
+        if (internalName.endsWith("CleanroomModDiscoverer")) {
+            assertTrue(cn.methods.stream().anyMatch(m -> "ct$applyEarlyScanned".equals(m.name)),
+                    "Expected ct$applyEarlyScanned helper in CleanroomModDiscoverer");
+            boolean foundEarlyPreScan = cn.methods.stream()
+                    .filter(m -> "discover".equals(m.name))
+                    .flatMap(m -> java.util.stream.StreamSupport.stream(
+                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(insn -> insn instanceof MethodInsnNode min && "preScanEarlyDiscovery".equals(min.name));
+            assertTrue(foundEarlyPreScan, "Expected preScanEarlyDiscovery in CleanroomModDiscoverer.discover");
+            boolean foundTakeEarly = cn.methods.stream()
+                    .filter(m -> "scan".equals(m.name))
+                    .flatMap(m -> java.util.stream.StreamSupport.stream(
+                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(insn -> insn instanceof MethodInsnNode min && "takeEarlyScanned".equals(min.name));
+            assertTrue(foundTakeEarly, "Expected takeEarlyScanned in CleanroomModDiscoverer.scan");
         }
         if (internalName.endsWith("MixinProcessor")) {
             assertTrue(foundBumpEpochInPrepareBatch, "Expected ct$configEpoch increment in MixinProcessor.prepareBatch");
@@ -303,13 +339,6 @@ class RealJarPatchVerificationTest {
             try (InputStream in = jar.getInputStream(e)) {
                 return in.readAllBytes();
             }
-        }
-    }
-
-    private static void addIfPresent(List<URL> urls, String path) throws Exception {
-        File f = new File(path);
-        if (f.isFile()) {
-            urls.add(f.toURI().toURL());
         }
     }
 }
