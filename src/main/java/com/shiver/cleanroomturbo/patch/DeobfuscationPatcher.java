@@ -67,6 +67,7 @@ public final class DeobfuscationPatcher implements Opcodes {
         return true;
     }
 
+    // Even identical input can remap differently after Forge merges another class hierarchy.
     public static final class TransformerPatcher implements ClassPatcher {
         @Override
         public String targetInternalName() {

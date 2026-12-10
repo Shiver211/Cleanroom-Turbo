@@ -55,6 +55,8 @@ class RealJarPatchVerificationTest {
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/SoundEngineFixTransformer");
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/asm/transformers/AccessTransformer");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/EventSubscriberTransformer");
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/SideTransformer");
@@ -252,6 +254,17 @@ class RealJarPatchVerificationTest {
         }
         if (internalName.endsWith("SoundEngineFixTransformer")) {
             assertEquals(3, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/TransformSnapshot", "lookup"));
+        }
+        if (internalName.endsWith("AccessTransformer") || internalName.endsWith("EventSubscriberTransformer")) {
+            assertEquals(1, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/TransformSnapshotCache", "lookup"));
+            assertEquals(1, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/TransformSnapshotCache", "store"));
+        }
+        if (internalName.endsWith("DeobfuscationTransformer")) {
+            assertEquals(1, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/DeobfRuntimeHelper", "canSkipDeobf"));
+            assertEquals(0, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/TransformSnapshotCache", "lookup"));
+        }
+        if (internalName.endsWith("EventSubscriberTransformer")) {
+            assertEquals(1, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/TransformerRuntimeHelper", "containsSubscribeEvent"));
         }
         if (internalName.endsWith("CleanroomModDiscoverer")) {
             assertTrue(cn.methods.stream().anyMatch(m -> "ct$applyEarlyScanned".equals(m.name)),

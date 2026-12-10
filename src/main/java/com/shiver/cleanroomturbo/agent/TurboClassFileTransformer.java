@@ -1,5 +1,6 @@
 package com.shiver.cleanroomturbo.agent;
 
+import com.shiver.cleanroomturbo.patch.AccessTransformerPatcher;
 import com.shiver.cleanroomturbo.patch.ActualClassLoaderPatcher;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
 import com.shiver.cleanroomturbo.patch.CleanroomUtilPatcher;
@@ -46,6 +47,7 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
                 new MixinProcessorPatcher(),
                 new FoundationBytecodeProviderPatcher(),
                 new SoundTransformerPatcher(),
+                new AccessTransformerPatcher(),
                 new DeobfuscationPatcher.TransformerPatcher(),
                 new DeobfuscationPatcher.RemapperPatcher(),
                 new FmlTransformerPatcher.SubscriberPatcher(),

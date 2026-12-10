@@ -1,6 +1,7 @@
 package com.shiver.cleanroomturbo.patch;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
+import com.shiver.cleanroomturbo.runtime.Sha256;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
@@ -30,6 +31,8 @@ public final class FmlTransformerPatcher implements Opcodes {
     }
 
     public static final class SubscriberPatcher implements ClassPatcher {
+        private static final String STOCK_SHA256 = "fe33fc2eef25c1529ee8f7d29e297dc0e4de202e93199c7b97a6bb75c36e1f43";
+
         @Override
         public String targetInternalName() {
             return TARGET_SUBSCRIBER;
@@ -42,9 +45,11 @@ public final class FmlTransformerPatcher implements Opcodes {
 
         @Override
         public byte[] patch(ClassLoader loader, byte[] basicClass) {
+            boolean memo = TurboConfig.isTransformCacheEnabled() && STOCK_SHA256.equals(Sha256.of(basicClass));
             ClassNode cn = ClassPatcher.readTree(basicClass);
             for (MethodNode mn : cn.methods) {
                 if ("transform".equals(mn.name) && "(Ljava/lang/String;Ljava/lang/String;[B)[B".equals(mn.desc)) {
+                    if (memo) StockTransformMemo.add(cn, mn, mn.instructions.getFirst(), "ct$subscriberMemo", null);
                     InsnList prefix = new InsnList();
                     LabelNode doTransform = new LabelNode();
                     prefix.add(new VarInsnNode(ALOAD, 3));

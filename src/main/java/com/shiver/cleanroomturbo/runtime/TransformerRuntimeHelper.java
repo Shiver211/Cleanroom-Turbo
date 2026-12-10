@@ -46,9 +46,10 @@ public final class TransformerRuntimeHelper {
 
     private static LastBytesScan scanBounds(byte[] bytes) {
         LastBytesScan last = LAST_SCAN.get();
-        if (last.bytes == bytes) {
-            return last;
-        }
+        return last.bytes == bytes ? last : refreshBounds(last, bytes);
+    }
+
+    private static LastBytesScan refreshBounds(LastBytesScan last, byte[] bytes) {
         int cpEnd = ClassFileScanner.findConstantPoolEnd(bytes);
         last.bytes = bytes;
         if (cpEnd > 10) {
@@ -67,7 +68,8 @@ public final class TransformerRuntimeHelper {
         if (bytes == null || bytes.length < SUBSCRIBE_EVENT_BYTES.length) {
             return false;
         }
-        LastBytesScan bounds = scanBounds(bytes);
+        // Another transformer can rewrite this very array between Mixin inspection and class loading.
+        LastBytesScan bounds = refreshBounds(LAST_SCAN.get(), bytes);
         return BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SUBSCRIBE_EVENT_BYTES);
     }
 

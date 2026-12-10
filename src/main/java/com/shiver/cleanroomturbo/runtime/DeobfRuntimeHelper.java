@@ -63,7 +63,17 @@ public final class DeobfRuntimeHelper {
             Map<String, Map<String, String>> mergedMethods,
             Map<String, Map<String, String>> mergedFields
     ) {
+        initialized = false;
+        HAS_MAPPING_CACHE.clear();
+        STATIC_FIELD_DESC_CACHE.clear();
+        SUPER_HEADER_CACHE.clear();
         if (classNameBiMap == null || classNameBiMap.isEmpty()) {
+            obfClassNames = Set.of();
+            changedClassSet = changedMemberSet = ClassFileScanner.Utf8ByteSet.EMPTY;
+            rawMethodMaps = rawFieldMaps = null;
+            methodNameMaps = fieldNameMaps = null;
+            findAndMergeConsumer = null;
+            getFieldTypeFn = null;
             return;
         }
         Set<String> keys = new HashSet<>(Math.max(16, (int) (classNameBiMap.size() / 0.75f) + 1));
@@ -89,9 +99,6 @@ public final class DeobfRuntimeHelper {
         rawFieldMaps = rawFields;
         methodNameMaps = mergedMethods;
         fieldNameMaps = mergedFields;
-        HAS_MAPPING_CACHE.clear();
-        STATIC_FIELD_DESC_CACHE.clear();
-        SUPER_HEADER_CACHE.clear();
         for (String obf : keys) {
             HAS_MAPPING_CACHE.put(obf, Boolean.TRUE);
         }
