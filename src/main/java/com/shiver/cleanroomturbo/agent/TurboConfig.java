@@ -11,6 +11,7 @@ public final class TurboConfig {
 
     private static volatile boolean debug = Boolean.getBoolean("cleanroomturbo.debug");
     private static volatile boolean classloader = getBoolProp("cleanroomturbo.classloader", true);
+    private static volatile boolean classBytesCache = getBoolProp("cleanroomturbo.classBytesCache", true);
     private static volatile boolean cleanmix = getBoolProp("cleanroomturbo.cleanmix", true);
     private static volatile boolean deobf = getBoolProp("cleanroomturbo.deobf", true);
     private static volatile boolean transformers = getBoolProp("cleanroomturbo.transformers", true);
@@ -37,6 +38,9 @@ public final class TurboConfig {
         }
         if (parsed.containsKey("classloader")) {
             classloader = Boolean.parseBoolean(parsed.get("classloader"));
+        }
+        if (parsed.containsKey("classBytesCache")) {
+            classBytesCache = Boolean.parseBoolean(parsed.get("classBytesCache"));
         }
         if (parsed.containsKey("cleanmix")) {
             cleanmix = Boolean.parseBoolean(parsed.get("cleanmix"));
@@ -117,6 +121,10 @@ public final class TurboConfig {
 
     public static boolean isClassloaderEnabled() {
         return classloader;
+    }
+
+    public static boolean isClassBytesCacheEnabled() {
+        return classloader && classBytesCache;
     }
 
     public static boolean isCleanmixEnabled() {

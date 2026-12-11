@@ -234,7 +234,12 @@ public final class DeobfRuntimeHelper {
         if (expectedRaw != null && expectedRaw != bytes) {
             return false;
         }
-        if (className != null && isBootOrJdkInternalName(className.replace('.', '/'))) {
+        if (className != null && (isBootOrJdkInternalName(className)
+                || className.startsWith("java.") || className.startsWith("javax.")
+                || className.startsWith("jdk.") || className.startsWith("sun.")
+                || className.startsWith("com.sun.") || className.startsWith("org.w3c.")
+                || className.startsWith("org.xml.") || className.startsWith("org.ietf.")
+                || className.startsWith("org.omg."))) {
             return true;
         }
         ClassFileScanner.StaticFieldDescriptorMatcher matcher =
@@ -277,8 +282,9 @@ public final class DeobfRuntimeHelper {
         }
         Map<String, Map<String, String>> mm = methodNameMaps;
         Map<String, Map<String, String>> fm = fieldNameMaps;
-        if (mm != null && mm.containsKey(internalName)) {
-            Map<String, String> m = mm.get(internalName);
+        Map<String, String> mergedMethods = mm != null ? mm.get(internalName) : null;
+        if (mergedMethods != null || (mm != null && mm.containsKey(internalName))) {
+            Map<String, String> m = mergedMethods;
             Map<String, String> f = fm != null ? fm.get(internalName) : null;
             boolean nonEmpty = (m != null && !m.isEmpty()) || (f != null && !f.isEmpty());
             HAS_MAPPING_CACHE.put(internalName, nonEmpty);

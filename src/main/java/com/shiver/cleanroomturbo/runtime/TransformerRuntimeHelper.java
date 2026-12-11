@@ -3,6 +3,7 @@ package com.shiver.cleanroomturbo.runtime;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -24,11 +25,29 @@ public final class TransformerRuntimeHelper {
     private static final ThreadLocal<LastBytesScan> LAST_SCAN = ThreadLocal.withInitial(LastBytesScan::new);
 
     private static final class LastBytesScan {
-        byte[] bytes;
+        byte[] prefix = new byte[0];
+        int prefixLength;
+        boolean wholeInput;
         int scanStart;
         int scanEnd;
+        int checkedPatterns;
+        int matchingPatterns;
         boolean headerParsed;
         ClassFileScanner.SuperHeader header;
+
+        boolean matches(byte[] bytes) {
+            return prefixLength > 0 && bytes.length >= prefixLength
+                    && (!wholeInput || bytes.length == prefixLength)
+                    && Arrays.equals(prefix, 0, prefixLength, bytes, 0, prefixLength);
+        }
+
+        boolean contains(byte[] bytes, byte[] pattern, int bit) {
+            if ((checkedPatterns & bit) == 0) {
+                if (BytePatternMatcher.containsBytes(bytes, scanStart, scanEnd, pattern)) matchingPatterns |= bit;
+                checkedPatterns |= bit;
+            }
+            return (matchingPatterns & bit) != 0;
+        }
     }
 
     static {
@@ -46,19 +65,33 @@ public final class TransformerRuntimeHelper {
 
     private static LastBytesScan scanBounds(byte[] bytes) {
         LastBytesScan last = LAST_SCAN.get();
-        return last.bytes == bytes ? last : refreshBounds(last, bytes);
+        return last.matches(bytes) ? last : refreshBounds(last, bytes);
     }
 
     private static LastBytesScan refreshBounds(LastBytesScan last, byte[] bytes) {
         int cpEnd = ClassFileScanner.findConstantPoolEnd(bytes);
-        last.bytes = bytes;
+        int prefixLength = bytes.length;
+        last.wholeInput = true;
         if (cpEnd > 10) {
             last.scanStart = 10;
             last.scanEnd = cpEnd;
+            if (cpEnd + 8 <= bytes.length) {
+                int interfaces = ((bytes[cpEnd + 6] & 255) << 8) | (bytes[cpEnd + 7] & 255);
+                int headerEnd = cpEnd + 8 + interfaces * 2;
+                if (headerEnd <= bytes.length) {
+                    prefixLength = headerEnd;
+                    last.wholeInput = false;
+                }
+            }
         } else {
             last.scanStart = 0;
             last.scanEnd = bytes.length;
         }
+        // 只保存常量池和继承头部；按内容校验，兼容上游原地修改同一数组。
+        if (last.prefix.length < prefixLength) last.prefix = new byte[Math.max(prefixLength, last.prefix.length * 2)];
+        System.arraycopy(bytes, 0, last.prefix, 0, prefixLength);
+        last.prefixLength = prefixLength;
+        last.checkedPatterns = last.matchingPatterns = 0;
         last.headerParsed = false;
         last.header = null;
         return last;
@@ -68,9 +101,8 @@ public final class TransformerRuntimeHelper {
         if (bytes == null || bytes.length < SUBSCRIBE_EVENT_BYTES.length) {
             return false;
         }
-        // Another transformer can rewrite this very array between Mixin inspection and class loading.
-        LastBytesScan bounds = refreshBounds(LAST_SCAN.get(), bytes);
-        return BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SUBSCRIBE_EVENT_BYTES);
+        LastBytesScan bounds = scanBounds(bytes);
+        return bounds.contains(bytes, SUBSCRIBE_EVENT_BYTES, 1);
     }
 
     public static boolean containsSideOnly(byte[] bytes) {
@@ -78,7 +110,7 @@ public final class TransformerRuntimeHelper {
             return false;
         }
         LastBytesScan bounds = scanBounds(bytes);
-        return BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SIDE_ONLY_BYTES);
+        return bounds.contains(bytes, SIDE_ONLY_BYTES, 2);
     }
 
     /**
@@ -91,14 +123,14 @@ public final class TransformerRuntimeHelper {
             return false;
         }
         LastBytesScan bounds = scanBounds(bytes);
-        if (!BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SIDE_ONLY_BYTES)) {
+        if (!bounds.contains(bytes, SIDE_ONLY_BYTES, 2)) {
             return false;
         }
         if ("CLIENT".equals(currentSide)) {
-            return BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SIDE_SERVER_BYTES);
+            return bounds.contains(bytes, SIDE_SERVER_BYTES, 4);
         }
         if ("SERVER".equals(currentSide)) {
-            return BytePatternMatcher.containsBytes(bytes, bounds.scanStart, bounds.scanEnd, SIDE_CLIENT_BYTES);
+            return bounds.contains(bytes, SIDE_CLIENT_BYTES, 8);
         }
         return true;
     }
@@ -114,16 +146,14 @@ public final class TransformerRuntimeHelper {
         if (bytes == null || bytes.length < 16) {
             return 0;
         }
-        LastBytesScan last = LAST_SCAN.get();
+        LastBytesScan last = scanBounds(bytes);
         ClassFileScanner.SuperHeader header;
-        if (last.bytes == bytes && last.headerParsed) {
+        if (last.headerParsed) {
             header = last.header;
         } else {
             header = ClassFileScanner.readSuperAndInterfaces(bytes);
-            if (last.bytes == bytes) {
-                last.header = header;
-                last.headerParsed = true;
-            }
+            last.header = header;
+            last.headerParsed = true;
         }
         if (header == null || header.superName == null) {
             return 0;
@@ -188,11 +218,12 @@ public final class TransformerRuntimeHelper {
 
             ClassFileScanner.SuperHeader header = DeobfRuntimeHelper.getCachedSuperHeader(cur);
             if (header == null) {
-                byte[] bytes = readRawClassBytes(loader, cur);
-                if (bytes == null) {
-                    return -1;
+                header = ArchiveResourceIndex.getRawClassHeaderQuiet(loader, cur);
+                if (header == null) {
+                    byte[] bytes = readRawClassBytes(loader, cur);
+                    if (bytes == null) return -1;
+                    header = ClassFileScanner.readSuperAndInterfaces(bytes);
                 }
-                header = ClassFileScanner.readSuperAndInterfaces(bytes);
                 if (header != null) {
                     DeobfRuntimeHelper.recordSuperHeader(cur, header);
                 }

@@ -35,6 +35,79 @@ public final class ClassFileScanner {
     private static final byte[] LNET_MINECRAFT_BYTES = "Lnet/minecraft/".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] ENCLOSING_METHOD_BYTES = "EnclosingMethod".getBytes(StandardCharsets.US_ASCII);
 
+    private static final ThreadLocal<ScanWorkspace> WORKSPACE = ThreadLocal.withInitial(ScanWorkspace::new);
+    private static final ThreadLocal<byte[]> SIGNATURE_BUFFER = ThreadLocal.withInitial(() -> new byte[256]);
+
+    private static final class ScanWorkspace {
+        int[] utf8Offsets = new int[0], classNameIndices = new int[0];
+        String[] resolvedClassNames = new String[0];
+        int[] natName, natDesc, classList, natList, memberRefClass, memberRefNat, dynamicNat;
+        byte[] natState;
+        byte[] poolPrefix = new byte[0];
+        int poolEnd = -1, classCount, natCount, memberRefCount, dynamicCount;
+        Utf8ByteSet utf8HazardClasses;
+        boolean hasUtf8Hazard;
+        boolean busy;
+        ScanWorkspace nested;
+
+        void prepare(int count) {
+            if (utf8Offsets.length < count) {
+                int capacity = Math.max(count, Math.max(256, utf8Offsets.length * 2));
+                utf8Offsets = new int[capacity];
+                classNameIndices = new int[capacity];
+                resolvedClassNames = new String[capacity];
+            } else {
+                Arrays.fill(utf8Offsets, 0, count, 0);
+                Arrays.fill(classNameIndices, 0, count, 0);
+                Arrays.fill(resolvedClassNames, 0, count, null);
+            }
+            if (natName == null || natName.length < count) {
+                int capacity = utf8Offsets.length;
+                natName = new int[capacity];
+                natDesc = new int[capacity];
+                classList = new int[capacity];
+                natList = new int[capacity];
+                memberRefClass = new int[capacity];
+                memberRefNat = new int[capacity];
+                dynamicNat = new int[capacity];
+                natState = new byte[capacity];
+            } else {
+                Arrays.fill(natName, 0, count, 0);
+                Arrays.fill(natDesc, 0, count, 0);
+            }
+        }
+
+        boolean matchesPool(byte[] bytes) {
+            return poolEnd > 10 && bytes.length >= poolEnd
+                    && Arrays.equals(poolPrefix, 0, poolEnd, bytes, 0, poolEnd);
+        }
+
+        void rememberPool(byte[] bytes, int end) {
+            if (poolPrefix.length < end) poolPrefix = new byte[Math.max(end, poolPrefix.length * 2)];
+            System.arraycopy(bytes, 0, poolPrefix, 0, end);
+            poolEnd = end;
+        }
+    }
+
+    private static ScanWorkspace acquireWorkspace() {
+        ScanWorkspace workspace = WORKSPACE.get();
+        while (workspace.busy) {
+            if (workspace.nested == null) workspace.nested = new ScanWorkspace();
+            workspace = workspace.nested;
+        }
+        workspace.busy = true;
+        return workspace;
+    }
+
+    private static byte[] signatureBuffer(int size) {
+        byte[] buffer = SIGNATURE_BUFFER.get();
+        if (buffer.length < size) {
+            buffer = new byte[Math.max(size, buffer.length * 2)];
+            SIGNATURE_BUFFER.set(buffer);
+        }
+        return buffer;
+    }
+
     /**
      * Compact, allocation-free UTF-8 byte-slice hash set for hot constant-pool checks.
      */
@@ -195,17 +268,45 @@ public final class ClassFileScanner {
         if (cpCount <= 1) {
             return false;
         }
-        int[] utf8Offsets = new int[cpCount];
-        int[] classNameIndices = new int[cpCount];
-        int[] natName = new int[cpCount];
-        int[] natDesc = new int[cpCount];
-        int[] classList = new int[cpCount];
-        int[] natList = new int[cpCount];
-        int[] fieldRefClass = new int[cpCount];
-        int[] fieldRefNat = new int[cpCount];
+        ScanWorkspace workspace = acquireWorkspace();
+        try {
+            if (!scanConstantPool(bytes, cpCount, workspace, changedClasses)) return false;
+            if (workspace.utf8HazardClasses != changedClasses) {
+                workspace.hasUtf8Hazard = false;
+                for (int i = 1; i < cpCount; i++) {
+                    int off = workspace.utf8Offsets[i];
+                    if (off > 0 && scanUtf8ForDeobfHazard(bytes, off, readUnsignedShort(bytes, off - 2), changedClasses)) {
+                        workspace.hasUtf8Hazard = true;
+                        break;
+                    }
+                }
+                workspace.utf8HazardClasses = changedClasses;
+            }
+            if (workspace.hasUtf8Hazard) return false;
+            return canProveUnmapped(bytes, changedClasses, changedMembers, staticFieldMatcher, memberOwnerCheck,
+                    cpCount, workspace);
+        } finally {
+            workspace.busy = false;
+        }
+    }
+
+    private static boolean scanConstantPool(byte[] bytes, int cpCount, ScanWorkspace workspace,
+                                            Utf8ByteSet changedClasses) {
+        if (workspace.matchesPool(bytes)) return true;
+        workspace.poolEnd = -1;
+        workspace.prepare(cpCount);
+        int[] utf8Offsets = workspace.utf8Offsets;
+        int[] classNameIndices = workspace.classNameIndices;
+        int[] natName = workspace.natName;
+        int[] natDesc = workspace.natDesc;
+        int[] classList = workspace.classList;
+        int[] natList = workspace.natList;
+        int[] memberRefClass = workspace.memberRefClass;
+        int[] memberRefNat = workspace.memberRefNat;
         int classCount = 0;
         int natCount = 0;
-        int fieldRefCount = 0;
+        int memberRefCount = 0;
+        int dynamicCount = 0;
 
         int pos = 10;
         for (int i = 1; i < cpCount; i++) {
@@ -220,19 +321,24 @@ public final class ClassFileScanner {
                     pos += 2;
                     if (pos + len > bytes.length) return false;
                     utf8Offsets[i] = pos;
-                    if (scanUtf8ForDeobfHazard(bytes, pos, len, changedClasses)) {
+                    if (changedClasses != null && scanUtf8ForDeobfHazard(bytes, pos, len, changedClasses)) {
                         return false;
                     }
                     pos += len;
                 }
-                case TAG_FIELDREF -> {
+                case TAG_FIELDREF, TAG_METHODREF, TAG_INTERFACE_METHODREF -> {
                     if (pos + 4 > bytes.length) return false;
-                    fieldRefClass[fieldRefCount] = readUnsignedShort(bytes, pos);
-                    fieldRefNat[fieldRefCount] = readUnsignedShort(bytes, pos + 2);
-                    fieldRefCount++;
+                    memberRefClass[memberRefCount] = readUnsignedShort(bytes, pos)
+                            | (tag == TAG_FIELDREF ? 0x10000 : 0);
+                    memberRefNat[memberRefCount++] = readUnsignedShort(bytes, pos + 2);
                     pos += 4;
                 }
-                case TAG_INTEGER, TAG_FLOAT, TAG_METHODREF, TAG_INTERFACE_METHODREF, TAG_DYNAMIC, TAG_INVOKE_DYNAMIC -> {
+                case TAG_DYNAMIC, TAG_INVOKE_DYNAMIC -> {
+                    if (pos + 4 > bytes.length) return false;
+                    workspace.dynamicNat[dynamicCount++] = readUnsignedShort(bytes, pos + 2);
+                    pos += 4;
+                }
+                case TAG_INTEGER, TAG_FLOAT -> {
                     if (pos + 4 > bytes.length) return false;
                     pos += 4;
                 }
@@ -272,6 +378,30 @@ public final class ClassFileScanner {
             }
         }
 
+        workspace.classCount = classCount;
+        workspace.natCount = natCount;
+        workspace.memberRefCount = memberRefCount;
+        workspace.dynamicCount = dynamicCount;
+        workspace.utf8HazardClasses = changedClasses;
+        workspace.hasUtf8Hazard = false;
+        workspace.rememberPool(bytes, pos);
+        return true;
+    }
+
+    private static boolean canProveUnmapped(byte[] bytes, Utf8ByteSet changedClasses, Utf8ByteSet changedMembers,
+                                           StaticFieldDescriptorMatcher staticFieldMatcher,
+                                           MemberOwnerMappingCheck memberOwnerCheck, int cpCount,
+                                           ScanWorkspace workspace) {
+        int[] utf8Offsets = workspace.utf8Offsets;
+        int[] classNameIndices = workspace.classNameIndices;
+        int[] natName = workspace.natName;
+        int[] natDesc = workspace.natDesc;
+        int[] classList = workspace.classList;
+        int[] natList = workspace.natList;
+        int classCount = workspace.classCount;
+        int natCount = workspace.natCount;
+        int pos = workspace.poolEnd;
+
         if (!changedClasses.isEmpty()) {
             for (int i = 0; i < classCount; i++) {
                 int utfIdx = classNameIndices[classList[i]];
@@ -304,9 +434,11 @@ public final class ClassFileScanner {
         }
 
         // Guard StaticFixingMethodVisitor.visitFieldInsn (GETSTATIC net/minecraft/* returning Lnet/minecraft/*)
-        for (int i = 0; i < fieldRefCount; i++) {
-            int clsIdx = fieldRefClass[i];
-            int natIdx = fieldRefNat[i];
+        for (int i = 0; i < workspace.memberRefCount; i++) {
+            int encodedClass = workspace.memberRefClass[i];
+            if ((encodedClass & 0x10000) == 0) continue;
+            int clsIdx = encodedClass & 0xFFFF;
+            int natIdx = workspace.memberRefNat[i];
             if (clsIdx <= 0 || clsIdx >= cpCount || natIdx <= 0 || natIdx >= cpCount) continue;
             int ownerUtfIdx = classNameIndices[clsIdx];
             int descUtfIdx = natDesc[natIdx];
@@ -386,27 +518,26 @@ public final class ClassFileScanner {
             if (pos < 0) return false;
         }
         if (!anyNatMemberHit && !anyDeclMemberHit) {
-            recordHeaderFromHeaderPos(bytes, cpCount, utf8Offsets, classNameIndices, classHeaderPos);
+            recordHeaderFromHeaderPos(bytes, cpCount, workspace, classHeaderPos);
             return true;
         }
         return verifyChangedMembersUnmapped(
                 bytes, cpCount, utf8Offsets, classNameIndices, natName, natList, natCount,
-                classHeaderPos, pos, changedMembers, memberOwnerCheck, anyNatMemberHit, anyDeclMemberHit
+                classHeaderPos, pos, changedMembers, memberOwnerCheck, anyNatMemberHit, anyDeclMemberHit, workspace
         );
     }
 
     private static void recordHeaderFromHeaderPos(
             byte[] bytes,
             int cpCount,
-            int[] utf8Offsets,
-            int[] classNameIndices,
+            ScanWorkspace workspace,
             int classHeaderPos
     ) {
         if (classHeaderPos + 8 > bytes.length) {
             return;
         }
         int thisIdx = readUnsignedShort(bytes, classHeaderPos + 2);
-        String thisName = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, thisIdx);
+        String thisName = resolveClassName(bytes, cpCount, workspace, thisIdx);
         if (thisName == null || DeobfRuntimeHelper.getCachedSuperHeader(thisName) != null) {
             return;
         }
@@ -416,10 +547,10 @@ public final class ClassFileScanner {
         if (ifacePos + ifaceCount * 2 > bytes.length) {
             return;
         }
-        String superName = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, superIdx);
+        String superName = resolveClassName(bytes, cpCount, workspace, superIdx);
         String[] interfaces = ifaceCount == 0 ? EMPTY_INTERFACES : new String[ifaceCount];
         for (int i = 0; i < ifaceCount; i++) {
-            interfaces[i] = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices,
+            interfaces[i] = resolveClassName(bytes, cpCount, workspace,
                     readUnsignedShort(bytes, ifacePos + i * 2));
         }
         DeobfRuntimeHelper.recordSuperHeader(thisName, new SuperHeader(superName, interfaces));
@@ -442,7 +573,8 @@ public final class ClassFileScanner {
             Utf8ByteSet changedMembers,
             MemberOwnerMappingCheck memberOwnerCheck,
             boolean anyNatMemberHit,
-            boolean anyDeclMemberHit
+            boolean anyDeclMemberHit,
+            ScanWorkspace workspace
     ) {
         if (memberOwnerCheck == null) {
             return false;
@@ -455,14 +587,14 @@ public final class ClassFileScanner {
             if (ifacePos + ifaceCount * 2 > bytes.length) {
                 return false;
             }
-            String thisName = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, thisIdx);
+            String thisName = resolveClassName(bytes, cpCount, workspace, thisIdx);
             if (thisName == null) {
                 return false;
             }
-            String superName = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, superIdx);
+            String superName = resolveClassName(bytes, cpCount, workspace, superIdx);
             String[] interfaces = ifaceCount == 0 ? EMPTY_INTERFACES : new String[ifaceCount];
             for (int i = 0; i < ifaceCount; i++) {
-                interfaces[i] = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices,
+                interfaces[i] = resolveClassName(bytes, cpCount, workspace,
                         readUnsignedShort(bytes, ifacePos + i * 2));
             }
             DeobfRuntimeHelper.recordSuperHeader(thisName, new SuperHeader(superName, interfaces));
@@ -474,17 +606,17 @@ public final class ClassFileScanner {
             }
             return verifyNatMembersUnmapped(
                     bytes, cpCount, utf8Offsets, classNameIndices, natName, natList, natCount,
-                    classHeaderPos, classAttrsPos, changedMembers, memberOwnerCheck, thisName, Boolean.FALSE
+                    classHeaderPos, classAttrsPos, changedMembers, memberOwnerCheck, thisName, Boolean.FALSE, workspace
             );
         }
         if (!anyNatMemberHit) {
             return true;
         }
         int thisIdx = readUnsignedShort(bytes, classHeaderPos + 2);
-        String thisName = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, thisIdx);
+        String thisName = resolveClassName(bytes, cpCount, workspace, thisIdx);
         return verifyNatMembersUnmapped(
                 bytes, cpCount, utf8Offsets, classNameIndices, natName, natList, natCount,
-                classHeaderPos, classAttrsPos, changedMembers, memberOwnerCheck, thisName, null
+                classHeaderPos, classAttrsPos, changedMembers, memberOwnerCheck, thisName, null, workspace
         );
     }
 
@@ -501,78 +633,48 @@ public final class ClassFileScanner {
             Utf8ByteSet changedMembers,
             MemberOwnerMappingCheck memberOwnerCheck,
             String thisName,
-            Boolean thisHasMappingsCache
+            Boolean thisHasMappingsCache,
+            ScanWorkspace workspace
     ) {
         Boolean thisMapped = thisHasMappingsCache;
-        boolean[] natFlagged = new boolean[cpCount];
+        byte[] natState = workspace.natState;
+        Arrays.fill(natState, 0, cpCount, (byte) 0);
         for (int i = 0; i < natCount; i++) {
             int natIdx = natList[i];
             if (isUtf8InSet(bytes, cpCount, utf8Offsets, natName[natIdx], changedMembers)) {
-                natFlagged[natIdx] = true;
+                natState[natIdx] = 1;
             }
         }
 
-        boolean[] natSafeCovered = new boolean[cpCount];
-        int cpPos = 10;
-        for (int i = 1; i < cpCount; i++) {
-            if (cpPos >= bytes.length) {
+        for (int i = 0; i < workspace.memberRefCount; i++) {
+            int clsIdx = workspace.memberRefClass[i] & 0xFFFF;
+            int natIdx = workspace.memberRefNat[i];
+            if (natIdx <= 0 || natIdx >= cpCount || (natState[natIdx] & 1) == 0) continue;
+            String owner = resolveClassName(bytes, cpCount, workspace, clsIdx);
+            if (owner == null) return false;
+            if (owner.equals(thisName)) {
+                if (thisMapped == null) {
+                    int superIdx = readUnsignedShort(bytes, classHeaderPos + 4);
+                    int ifaceCount = readUnsignedShort(bytes, classHeaderPos + 6);
+                    int ifacePos = classHeaderPos + 8;
+                    if (ifacePos + ifaceCount * 2 > bytes.length) return false;
+                    String superName = resolveClassName(bytes, cpCount, workspace, superIdx);
+                    String[] interfaces = ifaceCount == 0 ? EMPTY_INTERFACES : new String[ifaceCount];
+                    for (int k = 0; k < ifaceCount; k++) {
+                        interfaces[k] = resolveClassName(bytes, cpCount, workspace,
+                                readUnsignedShort(bytes, ifacePos + k * 2));
+                    }
+                    thisMapped = memberOwnerCheck.classHasMappings(thisName, superName, interfaces);
+                }
+                if (thisMapped) return false;
+            } else if (memberOwnerCheck.ownerHasMappings(owner)) {
                 return false;
             }
-            int tag = bytes[cpPos++] & 0xFF;
-            switch (tag) {
-                case TAG_UTF8 -> cpPos += 2 + readUnsignedShort(bytes, cpPos);
-                case TAG_FIELDREF, TAG_METHODREF, TAG_INTERFACE_METHODREF -> {
-                    int clsIdx = readUnsignedShort(bytes, cpPos);
-                    int natIdx = readUnsignedShort(bytes, cpPos + 2);
-                    if (natIdx > 0 && natIdx < cpCount && natFlagged[natIdx]) {
-                        String owner = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, clsIdx);
-                        if (owner == null) {
-                            return false;
-                        }
-                        if (owner.equals(thisName)) {
-                            if (thisMapped == null) {
-                                int superIdx = readUnsignedShort(bytes, classHeaderPos + 4);
-                                int ifaceCount = readUnsignedShort(bytes, classHeaderPos + 6);
-                                int ifacePos = classHeaderPos + 8;
-                                if (ifacePos + ifaceCount * 2 > bytes.length) {
-                                    return false;
-                                }
-                                String superName = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, superIdx);
-                                String[] interfaces = new String[ifaceCount];
-                                for (int k = 0; k < ifaceCount; k++) {
-                                    interfaces[k] = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices,
-                                            readUnsignedShort(bytes, ifacePos + k * 2));
-                                }
-                                thisMapped = memberOwnerCheck.classHasMappings(thisName, superName, interfaces);
-                            }
-                            if (thisMapped) {
-                                return false;
-                            }
-                        } else if (memberOwnerCheck.ownerHasMappings(owner)) {
-                            return false;
-                        }
-                        natSafeCovered[natIdx] = true;
-                    }
-                    cpPos += 4;
-                }
-                case TAG_DYNAMIC, TAG_INVOKE_DYNAMIC -> {
-                    int natIdx = readUnsignedShort(bytes, cpPos + 2);
-                    if (natIdx > 0 && natIdx < cpCount && natFlagged[natIdx]) {
-                        return false;
-                    }
-                    cpPos += 4;
-                }
-                case TAG_INTEGER, TAG_FLOAT, TAG_NAME_AND_TYPE -> cpPos += 4;
-                case TAG_LONG, TAG_DOUBLE -> {
-                    cpPos += 8;
-                    i++;
-                }
-                case TAG_CLASS, TAG_STRING, TAG_METHOD_TYPE, TAG_MODULE, TAG_PACKAGE -> cpPos += 2;
-                case TAG_METHOD_HANDLE -> cpPos += 3;
-                default -> {
-                    return false;
-                }
-            }
+            natState[natIdx] |= 2;
+        }
+        for (int i = 0; i < workspace.dynamicCount; i++) {
+            int natIdx = workspace.dynamicNat[i];
+            if (natIdx > 0 && natIdx < cpCount && (natState[natIdx] & 1) != 0) return false;
         }
 
         if (classAttrsPos + 2 > bytes.length) {
@@ -595,12 +697,12 @@ public final class ClassFileScanner {
                         && startsWithAscii(bytes, nameOff, ENCLOSING_METHOD_BYTES.length, ENCLOSING_METHOD_BYTES)) {
                     int encCls = readUnsignedShort(bytes, attrPos + 6);
                     int encNat = readUnsignedShort(bytes, attrPos + 8);
-                    if (encNat > 0 && encNat < cpCount && natFlagged[encNat]) {
-                        String encOwner = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, encCls);
+                    if (encNat > 0 && encNat < cpCount && (natState[encNat] & 1) != 0) {
+                        String encOwner = resolveClassName(bytes, cpCount, workspace, encCls);
                         if (encOwner == null || memberOwnerCheck.ownerHasMappings(encOwner)) {
                             return false;
                         }
-                        natSafeCovered[encNat] = true;
+                        natState[encNat] |= 2;
                     }
                 }
             }
@@ -609,7 +711,7 @@ public final class ClassFileScanner {
 
         for (int i = 0; i < natCount; i++) {
             int natIdx = natList[i];
-            if (natFlagged[natIdx] && !natSafeCovered[natIdx]) {
+            if (natState[natIdx] == 1) {
                 return false;
             }
         }
@@ -758,7 +860,7 @@ public final class ClassFileScanner {
                             }
                             if (ch != ';') {
                                 if (compound == null || segLen > compound.length) {
-                                    compound = new byte[Math.max(64, end - start)];
+                                    compound = signatureBuffer(end - start);
                                 }
                                 System.arraycopy(buf, segStart, compound, 0, segLen);
                                 compLen = segLen;
@@ -766,9 +868,11 @@ public final class ClassFileScanner {
                         } else {
                             int need = compLen + 1 + segLen;
                             if (compound == null) {
-                                compound = new byte[Math.max(64, end - start)];
+                                compound = signatureBuffer(end - start);
                             } else if (need > compound.length) {
-                                compound = Arrays.copyOf(compound, Math.max(compound.length * 2, need));
+                                byte[] larger = signatureBuffer(need);
+                                System.arraycopy(compound, 0, larger, 0, compLen);
+                                compound = larger;
                             }
                             compound[compLen++] = '$';
                             System.arraycopy(buf, segStart, compound, compLen, segLen);
@@ -903,6 +1007,11 @@ public final class ClassFileScanner {
         if (cpCount <= 1) {
             return -1;
         }
+        ScanWorkspace cached = WORKSPACE.get();
+        while (cached != null) {
+            if (!cached.busy && cached.matchesPool(bytes)) return cached.poolEnd;
+            cached = cached.nested;
+        }
         int pos = 10;
         for (int i = 1; i < cpCount; i++) {
             if (pos >= bytes.length) {
@@ -975,9 +1084,17 @@ public final class ClassFileScanner {
         if (cpCount <= 1) {
             return null;
         }
-        int[] utf8Offsets = new int[cpCount];
-        int[] classNameIndices = new int[cpCount];
-        int pos = skipConstantPool(bytes, 10, cpCount, utf8Offsets, classNameIndices, null, null, null);
+        ScanWorkspace workspace = acquireWorkspace();
+        try {
+            if (!scanConstantPool(bytes, cpCount, workspace, null)) return null;
+            return readSuperAndInterfaces(bytes, cpCount, workspace);
+        } finally {
+            workspace.busy = false;
+        }
+    }
+
+    private static SuperHeader readSuperAndInterfaces(byte[] bytes, int cpCount, ScanWorkspace workspace) {
+        int pos = workspace.poolEnd;
         if (pos < 0 || pos + 8 > bytes.length) {
             return null;
         }
@@ -988,11 +1105,11 @@ public final class ClassFileScanner {
         if (ifacePos + ifaceCount * 2 > bytes.length) {
             return null;
         }
-        String superName = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, superIdx);
-        String[] interfaces = new String[ifaceCount];
+        String superName = resolveClassName(bytes, cpCount, workspace, superIdx);
+        String[] interfaces = ifaceCount == 0 ? EMPTY_INTERFACES : new String[ifaceCount];
         for (int i = 0; i < ifaceCount; i++) {
             int idx = readUnsignedShort(bytes, ifacePos + i * 2);
-            interfaces[i] = resolveClassName(bytes, cpCount, utf8Offsets, classNameIndices, idx);
+            interfaces[i] = resolveClassName(bytes, cpCount, workspace, idx);
         }
         return new SuperHeader(superName, interfaces);
     }
@@ -1162,6 +1279,16 @@ public final class ClassFileScanner {
             counts[1] = descIdx;
         }
         return pos;
+    }
+
+    private static String resolveClassName(byte[] bytes, int cpCount, ScanWorkspace workspace, int cpIdx) {
+        if (cpIdx <= 0 || cpIdx >= cpCount) return null;
+        String name = workspace.resolvedClassNames[cpIdx];
+        if (name == null) {
+            name = resolveClassName(bytes, cpCount, workspace.utf8Offsets, workspace.classNameIndices, cpIdx);
+            workspace.resolvedClassNames[cpIdx] = name;
+        }
+        return name;
     }
 
     private static String resolveClassName(byte[] bytes, int cpCount, int[] utf8Offsets, int[] classNameIndices, int cpIdx) {

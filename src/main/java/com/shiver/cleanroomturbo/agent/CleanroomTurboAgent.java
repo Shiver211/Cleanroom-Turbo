@@ -13,8 +13,12 @@ public final class CleanroomTurboAgent {
     public static void premain(String agentArgs, Instrumentation instrumentation) {
         TurboConfig.initFromAgentArgs(agentArgs);
         instrumentation.addTransformer(new TurboClassFileTransformer(instrumentation), false);
+        if (TurboConfig.isClassloaderEnabled()) Runtime.getRuntime().addShutdownHook(new Thread(
+                com.shiver.cleanroomturbo.runtime.ArchiveResourceIndex::logClassCacheStats,
+                "CleanroomTurbo-cache-stats"));
         TurboConfig.info("Initialized v" + getVersion()
                 + " [classloader=" + TurboConfig.isClassloaderEnabled()
+                + ", classBytesCache=" + TurboConfig.isClassBytesCacheEnabled()
                 + ", cleanmix=" + TurboConfig.isCleanmixEnabled()
                 + ", deobf=" + TurboConfig.isDeobfEnabled()
                 + ", transformers=" + TurboConfig.isTransformersEnabled()

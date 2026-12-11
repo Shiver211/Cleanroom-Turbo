@@ -29,6 +29,8 @@ import java.util.StringTokenizer;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -75,6 +77,36 @@ public final class ArchiveResourceIndex {
     private volatile DirSource[] fallbackDirs = new DirSource[0];
     private volatile FallbackSource[] fallbackSources = new FallbackSource[0];
 
+    private static final long CLASS_BYTES_LIMIT = 128L * 1024 * 1024;
+    private final AtomicLong retainedClassBytes = new AtomicLong();
+    private final LongAdder classReads = new LongAdder(), classByteHits = new LongAdder();
+    private final LongAdder entryHits = new LongAdder(), headerHits = new LongAdder();
+    private final LongAdder cachedClasses = new LongAdder();
+
+    public record ClassCacheStats(long reads, long byteHits, long entryHits, long headerHits,
+                                  long cachedClasses, long retainedBytes) { }
+
+    public ClassCacheStats classCacheStats() {
+        return new ClassCacheStats(classReads.sum(), classByteHits.sum(), entryHits.sum(), headerHits.sum(),
+                cachedClasses.sum(), retainedClassBytes.get());
+    }
+
+    public static void logClassCacheStats() {
+        for (ArchiveResourceIndex index : INSTANCES.values()) {
+            if (index.classReads.sum() > 0) TurboConfig.info("Foundation class cache: " + index.classCacheStats());
+        }
+    }
+
+    private boolean retainClassBytes(int size) {
+        long total = retainedClassBytes.addAndGet(size);
+        if (total > CLASS_BYTES_LIMIT) {
+            retainedClassBytes.addAndGet(-size);
+            return false;
+        }
+        cachedClasses.increment();
+        return true;
+    }
+
     private ArchiveResourceIndex(ClassLoader owner) {
         this.ownerRef = new WeakReference<>(owner);
     }
@@ -92,6 +124,20 @@ public final class ArchiveResourceIndex {
         private volatile Manifest cachedManifest;
         private volatile boolean hasAnySealedEntries;
         private volatile ZipFile unverifiedZip;
+        private final ConcurrentHashMap<String, CachedClass> classEntries = new ConcurrentHashMap<>();
+
+        private CachedClass classEntry(String path, ArchiveResourceIndex index) {
+            if (!TurboConfig.isClassBytesCacheEnabled()) return new CachedClass(jarFile.getJarEntry(path));
+            CachedClass cached = classEntries.get(path);
+            if (cached != null) {
+                index.entryHits.increment();
+                return cached;
+            }
+            JarEntry entry = jarFile.getJarEntry(path);
+            CachedClass created = entry == null ? CachedClass.MISSING : new CachedClass(entry);
+            CachedClass previous = classEntries.putIfAbsent(path, created);
+            return previous != null ? previous : created;
+        }
 
         JarSource(int order, File file, JarFile jarFile, URL jarFileUrl, boolean isSigned) {
             this.order = order;
@@ -190,6 +236,61 @@ public final class ArchiveResourceIndex {
         }
     }
 
+    private static final class CachedClass {
+        static final CachedClass MISSING = new CachedClass(null);
+        final JarEntry entry;
+        private URL entryUrl;
+        private byte[] rawBytes;
+        private boolean verified;
+        private CodeSigner[] signers;
+        private boolean headerParsed;
+        private ClassFileScanner.SuperHeader header;
+
+        CachedClass(JarEntry entry) { this.entry = entry; }
+
+        synchronized URL entryUrl(JarSource source) throws MalformedURLException {
+            if (entryUrl == null) entryUrl = source.createEntryUrl(entry.getRealName());
+            return entryUrl;
+        }
+
+        synchronized byte[] rawBytes(ArchiveResourceIndex index, JarSource source, boolean verify, boolean retain) throws IOException {
+            if (rawBytes != null && (!verify || verified)) {
+                index.classByteHits.increment();
+                return rawBytes;
+            }
+            byte[] bytes;
+            index.classReads.increment();
+            try (InputStream in = verify ? source.jarFile.getInputStream(entry) : source.openUnverifiedStream(entry)) {
+                bytes = readStreamFully(in, entry.getSize());
+            }
+            if (verify) {
+                signers = entry.getCodeSigners();
+                verified = true;
+            }
+            if (TurboConfig.isClassBytesCacheEnabled()
+                    && (rawBytes != null || (retain && index.retainClassBytes(bytes.length)))) rawBytes = bytes;
+            return bytes;
+        }
+
+        synchronized byte[] bytesCopy(ArchiveResourceIndex index, JarSource source, boolean verify, boolean retain) throws IOException {
+            byte[] bytes = rawBytes(index, source, verify, retain);
+            return bytes == rawBytes ? bytes.clone() : bytes;
+        }
+
+        synchronized CodeSigner[] signersCopy() { return signers == null ? null : signers.clone(); }
+
+        synchronized ClassFileScanner.SuperHeader headerCopy(ArchiveResourceIndex index, JarSource source) throws IOException {
+            if (!headerParsed) {
+                header = ClassFileScanner.readSuperAndInterfaces(rawBytes(index, source, false, true));
+                headerParsed = true;
+            } else {
+                index.headerHits.increment();
+            }
+            return header == null ? null : new ClassFileScanner.SuperHeader(header.superName,
+                    header.interfaces.length == 0 ? ClassFileScanner.EMPTY_INTERFACES : header.interfaces.clone());
+        }
+    }
+
     private static final class DirSource {
         final int order;
         final File dir;
@@ -262,7 +363,8 @@ public final class ArchiveResourceIndex {
             JarSource jar,
             JarEntry jarEntry,
             DirSource dir,
-            URL fallbackHit
+            URL fallbackHit,
+            CachedClass classEntry
     ) {
         boolean fallbackWon() {
             return fallbackHit != null;
@@ -480,7 +582,8 @@ public final class ArchiveResourceIndex {
         }
         if (hit.jar != null) {
             try {
-                return hit.jar.createEntryUrl(hit.jarEntry.getRealName());
+                return hit.classEntry != null ? hit.classEntry.entryUrl(hit.jar)
+                        : hit.jar.createEntryUrl(hit.jarEntry.getRealName());
             } catch (MalformedURLException ignored) {
                 JarSource[] candidates = candidatesForResource(name);
                 if (candidates != null) {
@@ -584,14 +687,18 @@ public final class ArchiveResourceIndex {
             if (cached != null && (!needMetadata || !bestJar.isSigned)) {
                 bytes = cached;
             } else {
-                try (InputStream in = bestJar.jarFile.getInputStream(bestEntry)) {
-                    bytes = readStreamFully(in, bestEntry.getSize());
+                if (hit.classEntry != null) {
+                    bytes = hit.classEntry.bytesCopy(index, bestJar, bestJar.isSigned, resourceCache == null);
+                } else {
+                    try (InputStream in = bestJar.jarFile.getInputStream(bestEntry)) {
+                        bytes = readStreamFully(in, bestEntry.getSize());
+                    }
                 }
                 if (resourceCache != null && bytes != null) {
                     resourceCache.putIfAbsent(untransformedName, bytes);
                 }
                 if (needMetadata && bestJar.isSigned) {
-                    signers = bestEntry.getCodeSigners();
+                    signers = hit.classEntry != null ? hit.classEntry.signersCopy() : bestEntry.getCodeSigners();
                 }
             }
             Manifest manifest = null;
@@ -602,7 +709,7 @@ public final class ArchiveResourceIndex {
             }
             return new ResolvedClassBytes(
                     bytes,
-                    bestJar.createEntryUrl(bestEntry.getRealName()),
+                    hit.classEntry != null ? hit.classEntry.entryUrl(bestJar) : bestJar.createEntryUrl(bestEntry.getRealName()),
                     bestJar.jarFileUrl,
                     manifest,
                     hasSealed,
@@ -638,13 +745,28 @@ public final class ArchiveResourceIndex {
             }
         }
         if (hit.jar != null) {
-            try (InputStream in = hit.jar.openUnverifiedStream(hit.jarEntry)) {
-                return readStreamFully(in, hit.jarEntry.getSize());
+            try {
+                return hit.classEntry.bytesCopy(index, hit.jar, false, true);
             } catch (IOException ignored) {
                 return null;
             }
         }
         return null;
+    }
+
+    public static ClassFileScanner.SuperHeader getRawClassHeaderQuiet(ClassLoader loader, String internalName) {
+        if (loader == null || internalName == null || internalName.isEmpty()) return null;
+        ArchiveResourceIndex index = forLoader(loader);
+        index.ensureIndexed();
+        IndexedLookup hit = index.lookupEarliest(internalName + ".class");
+        if (hit.fallbackWon()) return null;
+        try {
+            if (hit.dir != null) return ClassFileScanner.readSuperAndInterfaces(
+                    Files.readAllBytes(new File(hit.dir.dir, internalName + ".class").toPath()));
+            return hit.jar == null ? null : hit.classEntry.headerCopy(index, hit.jar);
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     /**
@@ -704,10 +826,7 @@ public final class ArchiveResourceIndex {
             return data;
         }
         if (hit.jar != null) {
-            byte[] data;
-            try (InputStream in = hit.jar.openUnverifiedStream(hit.jarEntry)) {
-                data = readStreamFully(in, hit.jarEntry.getSize());
-            }
+            byte[] data = hit.classEntry.bytesCopy(index, hit.jar, false, true);
             if (resourceCache != null && data != null) {
                 resourceCache.put(className, data);
             }
@@ -722,13 +841,16 @@ public final class ArchiveResourceIndex {
     private IndexedLookup lookupEarliest(String cleanPath) {
         JarSource bestJar = null;
         JarEntry bestEntry = null;
+        CachedClass bestClass = null;
         JarSource[] candidates = candidatesForResource(cleanPath);
         if (candidates != null) {
             for (JarSource src : candidates) {
-                JarEntry entry = src.jarFile.getJarEntry(cleanPath);
+                CachedClass classEntry = cleanPath.endsWith(".class") ? src.classEntry(cleanPath, this) : null;
+                JarEntry entry = classEntry != null ? classEntry.entry : src.jarFile.getJarEntry(cleanPath);
                 if (entry != null) {
                     bestJar = src;
                     bestEntry = entry;
+                    bestClass = classEntry;
                     break;
                 }
             }
@@ -747,7 +869,7 @@ public final class ArchiveResourceIndex {
         int indexedOrder = bestDir != null ? bestDir.order
                 : (bestJar != null ? bestJar.order : Integer.MAX_VALUE);
         URL fbHit = findFallbackHitBefore(cleanPath, indexedOrder);
-        return new IndexedLookup(bestJar, bestEntry, bestDir, fbHit);
+        return new IndexedLookup(bestJar, bestEntry, bestDir, fbHit, bestClass);
     }
 
     private URL findFallbackHitBefore(String cleanPath, int limitOrder) {
@@ -807,6 +929,7 @@ public final class ArchiveResourceIndex {
                 for (JarSource s : arr) {
                     unique.add(s.jarFile);
                     s.closeUnverifiedQuietly();
+                    s.classEntries.clear();
                 }
             }
             for (JarFile jf : unique) {
@@ -819,6 +942,7 @@ public final class ArchiveResourceIndex {
             seenUrlKeys.clear();
             dirToSources.clear();
             knownPackages.clear();
+            retainedClassBytes.set(0);
             fallbackDirs = new DirSource[0];
             fallbackSources = new FallbackSource[0];
             nextAssignedOrder = 0;

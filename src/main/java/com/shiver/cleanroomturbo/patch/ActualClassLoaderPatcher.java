@@ -376,43 +376,6 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
             return false;
         }
 
-        // We keep the fallback segment untouched OR replace the body [startNode .. transformerExceptionsGet) cleanly:
-        // Wait: notice lines after `transformerExceptions` ALSO read `urlConnection` (var 9) and `signers` (var 10)
-        // ONLY to construct `new CodeSource(urlConnection == null ? null : urlConnection.getURL(), signers)` AND call `getClassBytes(untransformedName)`!
-        // Look how clean it is to replace [startNode .. transformerExceptionsGet) with:
-        // 1) Try `ResolvedClassBytes res = ArchiveResourceIndex.resolveForFindClass(...)`
-        // 2) If `res != null`: handle definePackage / sealed warnings using cached Manifest + define `URL resUrl = res.codeSourceUrl`, `signers = res.signers`!
-        // 3) If `res == null`: check `hasFallbackUrls()` -> ONLY if true execute original `startNode..transformerExceptionsGet`!
-        // AND replace `urlConnection == null ? null : new CodeSource(urlConnection.getURL(), signers)` OR synthesize URL via a small helper or wrap `urlConnection`?
-        // WAIT: Even cleaner! Look at what lines AFTER `transformerExceptionsGet` use `urlConnection` (var 9) for:
-        // ONLY `urlConnection == null ? null : new CodeSource(urlConnection.getURL(), signers)`!
-        // If we replace `findCodeSourceConnectionFor` result OR have `ct$syntheticConnection(URL)`? No, calling `resUrl` or storing a synthetic URLConnection subclass is overkill when we can simply rewrite `getClassBytes` + `urlConnection`!
-        // WAIT: What if `ct$urlConnection(URL codeSourceUrl)` OR replacing the two `urlConnection.getURL()` usages with `ct$codeSourceUrl`?
-        // Actually look at the helper method approach: inject a small helper method `ct$prepareClassSource(String fileName, String untransformedName, String packageName, int lastDot, ResolvedClassBytes[] holder)` -> NO, even simpler:
-        // Leave original `startNode..transformerExceptionsGet` INTACT as the `fallback:` branch!
-        // Before `startNode`, check:
-        //   ResolvedClassBytes res = ArchiveResourceIndex.resolveForFindClass(this, fileName, untransformedName, needMeta, this.resourceCache);
-        //   if (res != null) {
-        //       handlePackage(res, packageName, lastDot, untransformedName); // calls definePackage / warn only if needed
-        //       signers = res.signers;
-        //       urlConnection = new CachedUrlConnection(res.codeSourceUrl); // lightweight 2-field stub whose getURL() returns res.codeSourceUrl with ZERO IO!!
-        //       goto afterPackageHandling; // jump directly to transformerExceptionsGet!
-        //   }
-        //   if (!ArchiveResourceIndex.forLoader(this).hasFallbackUrls()) {
-        //       signers = null;
-        //       urlConnection = null;
-        //       goto afterPackageHandling;
-        //   }
-        //   // else run original vanilla fallback (findCodeSourceConnectionFor + URLJarFile)!
-
-        // Inject helper method on ActualClassLoader to handle package sealing checks cleanly in Java?
-        // Wait: ActualClassLoader calls `definePackage` (protected on ClassLoader) and `getDefinedPackage` (protected) and `isSealed` (protected).
-        // Let's write a small package/reflection-free method right inside ActualClassLoader OR let `definePackage` / `getDefinedPackage` / `isSealed` run via small ASM helper!
-        // Writing a tiny bytecode method `ct$initPackageFromResolved(Ljava/lang/String;ILtop/outlands/...;L...ResolvedClassBytes;)V`? Even simpler: right inside `findClass` bytecode!
-
-        // Check `CachedUrlConnection`: a 10-line static class in `com.shiver.cleanroomturbo.runtime.ArchiveResourceIndex$StubURLConnection extends java.net.URLConnection`
-        // whose `getURL()` returns `this.url` and `connect()` is empty! Cost = 1 tiny 16-byte object per loaded class, or ONLY created for CodeSource (and ZERO Zip/URL/Manifest IO)!
-        // Inject helper method on ActualClassLoader (added after method iteration completes)
         LabelNode fallbackLabel = new LabelNode();
         LabelNode afterPackageLabel = new LabelNode();
 
@@ -442,8 +405,6 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         LabelNode resMiss = new LabelNode();
         fastPath.add(new JumpInsnNode(IFNULL, resMiss));
 
-        // Cache resolved into var? Better: consume via helper + StubURLConnection cleanly using stack/temp via helper!
-        // Call this.ct$applyResolvedMetadata(lastDot, untransformedName, packageName, res) -> returns URLConnection stub
         fastPath.add(new InsnNode(DUP)); // res, res
         fastPath.add(new FieldInsnNode(GETFIELD, RESOLVED_CLASS, "signers", "[Ljava/security/CodeSigner;"));
         fastPath.add(new VarInsnNode(ASTORE, 10)); // signers = res.signers; stack: [res]
