@@ -13,7 +13,8 @@ public final class CompleteCacheCodecBenchmark {
         try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(Path.of(args[0]))))) {
             if (in.readInt() != 0x43544243) throw new IOException("Invalid byte cache");
             int version = in.readInt();
-            if (version == 2) in.skipNBytes(32);
+            if (version == 3) in.skipNBytes(64);
+            else if (version == 2) in.skipNBytes(32);
             else if (version != 1) throw new IOException("Unknown cache header: " + version);
             while (in.available() > 0) {
                 String key = in.readUTF();

@@ -25,10 +25,8 @@ public final class CompleteTransformCache {
 
     static Candidate prepare(TransformChainCache.Pipeline pipeline,TransformChainCache.Region region,String name,String target,byte[] input) {
         PersistentByteCache cache=RuntimeDiskCaches.complete();
-        if (cache==null||input==null||name==null||target==null) return null;
+        if (cache==null||!cache.isReady()||input==null||name==null||target==null) return null;
         if (target.startsWith("$wrapper.")||target.contains(".mixin.")||target.contains(".mixins.")||target.contains("$md$")||target.contains("$Anonymous$")) return bypass();
-        String environment=RuntimeDiskCaches.chainEnvironment();
-        if (environment.isEmpty()) return bypass();
         try {
             MixinCacheGuard.Guard guard=MixinCacheGuard.inspect(pipeline,target,region.mixins());
             if (guard==null) return bypass();
@@ -41,7 +39,7 @@ public final class CompleteTransformCache {
                 scope="@"+region.start()+"-"+region.end()+"/";
                 if (region.start()!=0) scope+=(DeobfRuntimeHelper.upstreamRewritten(input)?"new/":"raw/")+hash+'/';
             }
-            String key=environment+'/'+pipeline.signature()+'/'+scope+(name.equals(target)?target:name+'>'+target)+context;
+            String key=pipeline.signature()+'/'+scope+(name.equals(target)?target:name+'>'+target)+context;
             byte[] data=cache.getShared(key);
             Entry entry=data==null ? null : decode(data);
             if (entry!=null&&entry.rawLength==input.length&&entry.rawHash.equals(hash)) {

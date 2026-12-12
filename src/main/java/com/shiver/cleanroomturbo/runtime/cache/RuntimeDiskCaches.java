@@ -50,13 +50,15 @@ public final class RuntimeDiskCaches {
                 ? new PersistentByteCache(directory.resolve("pure-transforms.bin"),
                         TurboConfig.getTransformCacheMemoryMiB() * MIB, TurboConfig.getTransformCacheDiskMiB() * MIB) : null;
         CompletableFuture<String> agentHash = CompletableFuture.completedFuture(null);
+        CompletableFuture<String> environment = CompletableFuture.completedFuture("");
         PersistentByteCache chains = null, complete = null;
         if (transforms != null) {
             try {
                 agentHash = hashes.hash(PersistentTransformCache.classSourcePath(TransformChainCache.class), true);
+                environment = StartupEnvironment.collect(hashes);
                 long budget = TurboConfig.getTransformCacheDiskMiB() * MIB;
-                chains = PersistentByteCache.forTransformChain(directory.resolve("transform-segments.bin"), budget, agentHash);
-                complete = PersistentByteCache.forTransformChain(directory.resolve("complete-transforms.bin"), budget, agentHash);
+                chains = PersistentByteCache.forTransformChain(directory.resolve("transform-segments.bin"), budget, agentHash, environment);
+                complete = PersistentByteCache.forTransformChain(directory.resolve("complete-transforms.bin"), budget, agentHash, environment);
             } catch (Exception e) {
                 TurboConfig.warn("Agent fingerprint unavailable; keeping live transformation", e);
             }
@@ -67,8 +69,7 @@ public final class RuntimeDiskCaches {
                 Thread.ofPlatform().daemon().name("CleanroomTurbo-cache-cleanup").factory());
         startupFinished.set(false);
         state = new State(hashes, raw, raw == null ? null : new RawClassDiskCache(raw, hashes), transforms, chains, complete, discovery, agentHash,
-                transforms == null ? CompletableFuture.completedFuture("") : StartupEnvironment.collect(hashes),
-                TurboConfig.isClassBytesPreloadEnabled() ? new RawClassPreloader() : null, cleanup);
+                environment, TurboConfig.isClassBytesPreloadEnabled() ? new RawClassPreloader() : null, cleanup);
     }
 
     public static RawClassDiskCache.Archive rawArchive(Path archive, boolean signed) {

@@ -7,6 +7,29 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StartupEnvironmentRegressionTest {
+    @Test void bothChainCachesKeepOnlyTheCurrentModVersion(@TempDir Path dir) throws Exception {
+        Path mod = Files.createDirectories(dir.resolve("mods")).resolve("sample.jar");
+        Path cache = dir.resolve("cache/cleanroom-turbo");
+        String[] versions = {"a", "a", "b", "c", "a", "a"};
+        for (int i = 0; i < versions.length; i++) {
+            Files.writeString(mod, versions[i]);
+            boolean reuse = i > 0 && versions[i].equals(versions[i - 1]);
+            String env = launch(dir, "version-" + i, reuse ? "hit" : "miss").substring(4);
+            for (String name : java.util.List.of("transform-segments.bin", "complete-transforms.bin")) {
+                try (var in = new java.io.DataInputStream(Files.newInputStream(cache.resolve(name)))) {
+                    assertEquals(0x43544243, in.readInt());
+                    assertEquals(3, in.readInt());
+                    in.skipNBytes(32);
+                    assertEquals(env, java.util.HexFormat.of().formatHex(in.readNBytes(32)));
+                    assertEquals("fixture", in.readUTF());
+                    assertEquals(128, in.readInt());
+                    in.skipNBytes(4 + 128);
+                    assertEquals(-1, in.read(), name + " retained records from a previous launch");
+                }
+            }
+        }
+    }
+
     @Test void configurationAndModContentsInvalidateDespiteIdenticalMetadata(@TempDir Path dir) throws Exception {
         Path config = Files.createDirectories(dir.resolve("config")).resolve("fugue.cfg");
         Files.writeString(config, "old"); var stamp = Files.getLastModifiedTime(config);
@@ -36,14 +59,15 @@ class StartupEnvironmentRegressionTest {
         assertTrue(log.contains("Startup environment removed: mods/first.jar"), log);
         assertTrue(log.contains("Startup environment added: mods/second.jar"), log);
     }
-    private static String launch(Path dir, String phase) throws Exception {
+    private static String launch(Path dir, String phase, String... args) throws Exception {
         Path agent = Path.of("build/libs/cleanroom-turbo.jar").toAbsolutePath();
         String cp = String.join(java.io.File.pathSeparator, agent.toString(),
                 Path.of(StartupEnvironmentProbe.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
         Path output = dir.resolve(phase + ".log");
-        var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java.exe").toString(),
-                "-Xmx128m", "-Dcleanroomturbo.debug=" + phase.startsWith("debug-"), "-javaagent:" + agent, "-cp", cp, StartupEnvironmentProbe.class.getName())
-                .directory(dir.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java.exe").toString(),
+                "-Xmx128m", "-Dcleanroomturbo.debug=" + phase.startsWith("debug-"), "-javaagent:" + agent, "-cp", cp, StartupEnvironmentProbe.class.getName());
+        builder.command().addAll(java.util.List.of(args));
+        var process = builder.directory(dir.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
         if (!process.waitFor(15, TimeUnit.SECONDS)) { process.destroyForcibly(); fail("环境指纹探针超时"); }
         String log = Files.readString(output); assertEquals(0, process.exitValue(), log);
         return log.lines().filter(line -> line.startsWith("ENV ")).findFirst().orElseThrow();

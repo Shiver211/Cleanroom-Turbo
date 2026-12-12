@@ -283,7 +283,7 @@ public final class TransformChainCache {
                 }
                 // 仅首段与区间入口共享同一次快照；后续节点可能原地改写输入。
                 var initial = start == region.start ? complete : null;
-                String key = bytes == null ? null : key(pipeline, start, end, name, target, bytes, initial);
+                String key = bytes == null || !cache.isReady() ? null : key(pipeline, start, end, name, target, bytes, initial);
                 byte[] saved = key == null ? null : cache.getShared(key);
                 if (saved != null && saved.length > 0 && saved[0] >= 0 && saved[0] <= 2) {
                     hits.increment();
@@ -345,8 +345,6 @@ public final class TransformChainCache {
 
     private static String key(Pipeline pipeline, int start, int end, String name, String target, byte[] bytes,
                               CompleteTransformCache.Candidate initial) {
-        String environment = RuntimeDiskCaches.chainEnvironment();
-        if (environment.isEmpty()) return null;
         try {
             var data = new ByteArrayOutputStream();
             var out = new DataOutputStream(data);
@@ -368,7 +366,7 @@ public final class TransformChainCache {
                 out.writeInt(rules.length);
                 for (var rule : rules) PersistentTransformCache.writeRule(out, rule, false);
             }
-            return environment + '/' + pipeline.signature + '/' + start + '-' + end + '/' + Sha256.of(data.toByteArray());
+            return pipeline.signature + '/' + start + '-' + end + '/' + Sha256.of(data.toByteArray());
         } catch (ReflectiveOperationException | IOException e) { return null; }
     }
 

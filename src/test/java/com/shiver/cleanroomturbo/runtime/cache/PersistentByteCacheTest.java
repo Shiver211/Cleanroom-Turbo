@@ -12,6 +12,8 @@ import java.util.concurrent.Executors;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PersistentByteCacheTest {
+    private static final CompletableFuture<String> ENV = CompletableFuture.completedFuture(Sha256.of(new byte[]{7}));
+
     @Test void chainCacheOnlyReusesRecordsFromTheSameAgent(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("transform-segments.bin");
         var first = CompletableFuture.completedFuture(Sha256.of(new byte[]{1}));
@@ -19,46 +21,70 @@ class PersistentByteCacheTest {
         try (var legacy = new PersistentByteCache(file, 0, 1024, true)) {
             legacy.put("old", new byte[]{1});
         }
-        try (var cache = PersistentByteCache.forTransformChain(file, 1024, first)) {
+        try (var cache = PersistentByteCache.forTransformChain(file, 1024, first, ENV)) {
             cache.awaitReady();
             assertEquals(0, cache.stats().entries());
             assertNull(cache.getShared("old"));
             cache.put("key", new byte[]{2});
         }
         byte[] saved = Files.readAllBytes(file);
-        try (var cache = PersistentByteCache.forTransformChain(file, 1024, CompletableFuture.completedFuture(null))) {
+        try (var cache = PersistentByteCache.forTransformChain(file, 1024, CompletableFuture.completedFuture(null), ENV)) {
             cache.awaitReady();
             assertEquals(0, cache.stats().entries());
             cache.put("ignored", new byte[]{3});
         }
         assertArrayEquals(saved, Files.readAllBytes(file));
-        try (var cache = PersistentByteCache.forTransformChain(file, 1024, first)) {
+        try (var cache = PersistentByteCache.forTransformChain(file, 1024, first, ENV)) {
             cache.awaitReady();
             assertArrayEquals(new byte[]{2}, cache.getShared("key"));
             assertEquals(0, cache.stats().failures());
         }
-        try (var cache = PersistentByteCache.forTransformChain(file, 1024, second)) {
+        try (var cache = PersistentByteCache.forTransformChain(file, 1024, second, ENV)) {
             cache.awaitReady();
             assertEquals(0, cache.stats().entries());
             assertNull(cache.getShared("key"));
             cache.put("key", new byte[]{4});
         }
-        try (var cache = PersistentByteCache.forTransformChain(file, 1024, second)) {
+        try (var cache = PersistentByteCache.forTransformChain(file, 1024, second, ENV)) {
             cache.awaitReady();
             assertArrayEquals(new byte[]{4}, cache.getShared("key"));
         }
     }
 
+    @Test void chainCacheWaitsForBothFingerprintsAndReplacesLegacyHeader(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("transform-segments.bin");
+        var agent = CompletableFuture.completedFuture(Sha256.of(new byte[]{1}));
+        var env = new CompletableFuture<String>();
+        byte[] legacy = java.nio.ByteBuffer.allocate(256).putInt(0x43544243).putInt(2)
+                .put(java.util.HexFormat.of().parseHex(agent.join())).array();
+        Files.write(file, legacy);
+        try (var cache = PersistentByteCache.forTransformChain(file, 1024, agent, env)) {
+            assertFalse(cache.isReady());
+            env.complete("");
+            cache.awaitReady();
+            assertFalse(cache.isReady());
+            cache.put("ignored", new byte[]{1});
+        }
+        assertArrayEquals(legacy, Files.readAllBytes(file));
+        try (var cache = PersistentByteCache.forTransformChain(file, 1024, agent, ENV)) {
+            cache.awaitReady();
+            assertTrue(cache.isReady());
+            assertEquals(0, cache.stats().failures());
+            assertEquals(0, cache.stats().entries());
+        }
+        assertEquals(72, Files.size(file));
+    }
+
     @Test void chainCachePreservesHeaderOnCompactionAndRecoversCorruptTail(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("complete-transforms.bin");
         var agent = CompletableFuture.completedFuture(Sha256.of(new byte[]{3}));
-        try (var cache = PersistentByteCache.forTransformChain(file, 128, agent)) {
+        try (var cache = PersistentByteCache.forTransformChain(file, 160, agent, ENV)) {
             cache.put("old", new byte[48]);
             cache.flush();
             cache.put("new", new byte[48]);
         }
-        assertTrue(Files.size(file) <= 128);
-        try (var cache = PersistentByteCache.forTransformChain(file, 128, agent)) {
+        assertTrue(Files.size(file) <= 160);
+        try (var cache = PersistentByteCache.forTransformChain(file, 160, agent, ENV)) {
             cache.awaitReady();
             assertNull(cache.getShared("old"));
             assertArrayEquals(new byte[48], cache.getShared("new"));
@@ -67,7 +93,7 @@ class PersistentByteCacheTest {
         byte[] bytes = Files.readAllBytes(file);
         bytes[bytes.length - 1] ^= 1;
         Files.write(file, bytes);
-        try (var cache = PersistentByteCache.forTransformChain(file, 128, agent)) {
+        try (var cache = PersistentByteCache.forTransformChain(file, 160, agent, ENV)) {
             cache.awaitReady();
             assertEquals(1, cache.stats().failures());
             assertArrayEquals(new byte[48], cache.getShared("new"));

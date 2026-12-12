@@ -47,7 +47,7 @@ public final class PersistentByteCache implements AutoCloseable {
     private volatile FileChannel channel;
     private FileChannel guard;
     private FileLock lock;
-    private volatile boolean writable, closed;
+    private volatile boolean writable, closed, ready;
 
     PersistentByteCache(Path file, long maxMemory, long maxDisk) {
         this(file, maxMemory, maxDisk, false);
@@ -62,12 +62,19 @@ public final class PersistentByteCache implements AutoCloseable {
         this(file, maxMemory, maxDisk, memoryOnly, preloadIndexed, null);
     }
 
-    static PersistentByteCache forTransformChain(Path file, long maxDisk, CompletableFuture<String> agentHash) {
-        return new PersistentByteCache(file, 0, maxDisk, true, false, Objects.requireNonNull(agentHash));
+    static PersistentByteCache forTransformChain(Path file, long maxDisk, CompletableFuture<String> agentHash,
+                                                 CompletableFuture<String> environment) {
+        var chainHeader = agentHash.thenCombine(environment, (agent, env) -> {
+            if (agent == null || agent.length() != 64 || env == null || env.length() != 64) return null;
+            var hex = HexFormat.of();
+            return ByteBuffer.allocate(72).putInt(MAGIC).putInt(3)
+                    .put(hex.parseHex(agent)).put(hex.parseHex(env)).array();
+        });
+        return new PersistentByteCache(file, 0, maxDisk, true, false, chainHeader);
     }
 
     private PersistentByteCache(Path file, long maxMemory, long maxDisk, boolean memoryOnly,
-                                boolean preloadIndexed, CompletableFuture<String> agentHash) {
+                                boolean preloadIndexed, CompletableFuture<byte[]> chainHeader) {
         this.file = file.toAbsolutePath();
         this.maxMemory = memoryOnly ? maxDisk * 2 : maxMemory;
         this.maxDisk = maxDisk;
@@ -78,16 +85,16 @@ public final class PersistentByteCache implements AutoCloseable {
             t.setDaemon(true);
             return t;
         });
-        worker.execute(() -> load(agentHash));
+        worker.execute(() -> load(chainHeader));
     }
 
-    private void load(CompletableFuture<String> agentHash) {
+    private void load(CompletableFuture<byte[]> chainHeader) {
         try {
-            // 只有转换链签名依赖整个 Agent。指纹不可用时不触碰已有缓存。
-            if (agentHash != null) {
-                String hash = agentHash.join();
-                if (hash == null) return;
-                header = ByteBuffer.allocate(40).putInt(MAGIC).putInt(2).put(HexFormat.of().parseHex(hash)).array();
+            // 仅缓存线程等待指纹；缺失时不能用空环境覆盖上次的缓存。
+            if (chainHeader != null) {
+                byte[] expected = chainHeader.join();
+                if (expected == null) return;
+                header = expected;
             }
             Files.createDirectories(file.getParent());
             guard = FileChannel.open(file.resolveSibling(file.getFileName() + ".lock"),
@@ -135,8 +142,13 @@ public final class PersistentByteCache implements AutoCloseable {
             writable = false;
             failures.increment();
             TurboConfig.debugLog("Bytecode cache unavailable " + file + ": " + e);
+        } finally {
+            ready = writable;
         }
     }
+
+    // 顺序加载完成前不把尚未读到的转换结果当作缺失再追加一份。
+    public boolean isReady() { return ready && !closed; }
 
     private void resetFile() throws IOException {
         channel.truncate(0);
