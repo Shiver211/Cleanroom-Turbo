@@ -1,19 +1,22 @@
 package com.shiver.cleanroomturbo.agent;
 
-import com.shiver.cleanroomturbo.patch.AccessTransformerPatcher;
-import com.shiver.cleanroomturbo.patch.ActualClassLoaderPatcher;
+import com.shiver.cleanroomturbo.patch.classloader.ActualClassLoaderPatcher;
+import com.shiver.cleanroomturbo.patch.classloader.FoundationBytecodeProviderPatcher;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
-import com.shiver.cleanroomturbo.patch.CleanroomUtilPatcher;
-import com.shiver.cleanroomturbo.patch.DeobfuscationPatcher;
-import com.shiver.cleanroomturbo.patch.EventBusPatcher;
-import com.shiver.cleanroomturbo.patch.FmlTransformerPatcher;
-import com.shiver.cleanroomturbo.patch.ForgeRegistryPatcher;
-import com.shiver.cleanroomturbo.patch.FoundationBytecodeProviderPatcher;
-import com.shiver.cleanroomturbo.patch.LoadContextPatcher;
-import com.shiver.cleanroomturbo.patch.MixinProcessorPatcher;
-import com.shiver.cleanroomturbo.patch.ModDiscoveryPatcher;
-import com.shiver.cleanroomturbo.patch.ResourcePackPatcher;
-import com.shiver.cleanroomturbo.patch.SoundTransformerPatcher;
+import com.shiver.cleanroomturbo.patch.discovery.ModDiscoveryPatcher;
+import com.shiver.cleanroomturbo.patch.forge.EventBusPatcher;
+import com.shiver.cleanroomturbo.patch.forge.ForgeRegistryPatcher;
+import com.shiver.cleanroomturbo.patch.forge.LoadContextPatcher;
+import com.shiver.cleanroomturbo.patch.mixin.CleanroomUtilPatcher;
+import com.shiver.cleanroomturbo.patch.mixin.MixinProcessorPatcher;
+import com.shiver.cleanroomturbo.patch.resource.ResourcePackPatcher;
+import com.shiver.cleanroomturbo.patch.transform.AccessTransformerPatcher;
+import com.shiver.cleanroomturbo.patch.transform.AdditionalTransformPatcher;
+import com.shiver.cleanroomturbo.patch.transform.ConstantPoolAnalysisPatcher;
+import com.shiver.cleanroomturbo.patch.transform.DeobfuscationPatcher;
+import com.shiver.cleanroomturbo.patch.transform.FmlTransformerPatcher;
+import com.shiver.cleanroomturbo.patch.transform.SoundTransformerPatcher;
+import com.shiver.cleanroomturbo.patch.transform.TransformChainPatcher;
 
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
@@ -43,11 +46,15 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
         this.instrumentation = instrumentation;
         ClassPatcher[] all = new ClassPatcher[]{
                 new ActualClassLoaderPatcher(),
+                new TransformChainPatcher(),
                 new CleanroomUtilPatcher(),
                 new MixinProcessorPatcher(),
                 new FoundationBytecodeProviderPatcher(),
                 new SoundTransformerPatcher(),
                 new AccessTransformerPatcher(),
+                new AdditionalTransformPatcher(AdditionalTransformPatcher.FIELD),
+                new AdditionalTransformPatcher(AdditionalTransformPatcher.MARKER),
+                new ConstantPoolAnalysisPatcher(),
                 new DeobfuscationPatcher.TransformerPatcher(),
                 new DeobfuscationPatcher.RemapperPatcher(),
                 new FmlTransformerPatcher.SubscriberPatcher(),

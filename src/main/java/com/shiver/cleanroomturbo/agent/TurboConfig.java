@@ -18,6 +18,15 @@ public final class TurboConfig {
     private static volatile boolean discoverer = getBoolProp("cleanroomturbo.discoverer", true);
     private static volatile boolean discoveryCache = getBoolProp("cleanroomturbo.discoveryCache", true);
     private static volatile boolean transformCache = getBoolProp("cleanroomturbo.transformCache", true);
+    private static volatile boolean diskCache = getBoolProp("cleanroomturbo.diskCache", true);
+    private static volatile boolean classBytesDiskCache = getBoolProp("cleanroomturbo.classBytesDiskCache", true);
+    private static volatile boolean classBytesPreload = getBoolProp("cleanroomturbo.classBytesPreload", true);
+    private static volatile int rawPreloadMiB = getIntProp("cleanroomturbo.rawPreloadMiB", 512);
+    private static volatile boolean transformDiskCache = getBoolProp("cleanroomturbo.transformDiskCache", true);
+    private static volatile int rawCacheMemoryMiB = getIntProp("cleanroomturbo.rawCacheMemoryMiB", 64);
+    private static volatile int rawCacheDiskMiB = getIntProp("cleanroomturbo.rawCacheDiskMiB", 512);
+    private static volatile int transformCacheMemoryMiB = getIntProp("cleanroomturbo.transformCacheMemoryMiB", 32);
+    private static volatile int transformCacheDiskMiB = getIntProp("cleanroomturbo.transformCacheDiskMiB", 512);
     private static volatile boolean eventbus = getBoolProp("cleanroomturbo.eventbus", true);
     private static volatile boolean registry = getBoolProp("cleanroomturbo.registry", true);
     private static volatile boolean resources = getBoolProp("cleanroomturbo.resources", true);
@@ -60,6 +69,15 @@ public final class TurboConfig {
         if (parsed.containsKey("transformCache")) {
             transformCache = Boolean.parseBoolean(parsed.get("transformCache"));
         }
+        if (parsed.containsKey("diskCache")) diskCache = Boolean.parseBoolean(parsed.get("diskCache"));
+        if (parsed.containsKey("classBytesDiskCache")) classBytesDiskCache = Boolean.parseBoolean(parsed.get("classBytesDiskCache"));
+        if (parsed.containsKey("classBytesPreload")) classBytesPreload = Boolean.parseBoolean(parsed.get("classBytesPreload"));
+        rawPreloadMiB = parsedInt(parsed, "rawPreloadMiB", rawPreloadMiB);
+        if (parsed.containsKey("transformDiskCache")) transformDiskCache = Boolean.parseBoolean(parsed.get("transformDiskCache"));
+        rawCacheMemoryMiB = parsedInt(parsed, "rawCacheMemoryMiB", rawCacheMemoryMiB);
+        rawCacheDiskMiB = parsedInt(parsed, "rawCacheDiskMiB", rawCacheDiskMiB);
+        transformCacheMemoryMiB = parsedInt(parsed, "transformCacheMemoryMiB", transformCacheMemoryMiB);
+        transformCacheDiskMiB = parsedInt(parsed, "transformCacheDiskMiB", transformCacheDiskMiB);
         if (parsed.containsKey("cacheDir") && !parsed.get("cacheDir").isBlank()) {
             cacheDir = parsed.get("cacheDir");
         }
@@ -114,6 +132,21 @@ public final class TurboConfig {
             return defaultValue;
         }
     }
+
+    private static int parsedInt(Map<String, String> args, String key, int previous) {
+        try { return Math.max(1, Integer.parseInt(args.get(key))); }
+        catch (NumberFormatException e) { return previous; }
+    }
+
+    public static boolean isDiskCacheEnabled() { return diskCache; }
+    public static boolean isClassBytesDiskCacheEnabled() { return diskCache && isClassBytesCacheEnabled() && classBytesDiskCache; }
+    public static boolean isClassBytesPreloadEnabled() { return isClassBytesDiskCacheEnabled() && classBytesPreload; }
+    public static int getRawPreloadMiB() { return rawPreloadMiB; }
+    public static boolean isTransformDiskCacheEnabled() { return diskCache && isTransformCacheEnabled() && transformDiskCache; }
+    public static int getRawCacheMemoryMiB() { return rawCacheMemoryMiB; }
+    public static int getRawCacheDiskMiB() { return rawCacheDiskMiB; }
+    public static int getTransformCacheMemoryMiB() { return transformCacheMemoryMiB; }
+    public static int getTransformCacheDiskMiB() { return transformCacheDiskMiB; }
 
     public static boolean isDebug() {
         return debug;

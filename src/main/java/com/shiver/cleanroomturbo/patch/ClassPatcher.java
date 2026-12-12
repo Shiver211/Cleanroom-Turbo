@@ -1,7 +1,8 @@
 package com.shiver.cleanroomturbo.patch;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
-import com.shiver.cleanroomturbo.runtime.ClassFileScanner;
+import com.shiver.cleanroomturbo.runtime.bytecode.ClassFileScanner;
+
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
