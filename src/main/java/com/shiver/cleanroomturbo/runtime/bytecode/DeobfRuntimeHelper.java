@@ -37,6 +37,11 @@ public final class DeobfRuntimeHelper {
     private static final ConcurrentHashMap<String, ClassFileScanner.SuperHeader> SUPER_HEADER_CACHE = new ConcurrentHashMap<>(8192);
     private static final ThreadLocal<byte[]> CURRENT_RAW_INPUT = new ThreadLocal<>();
 
+    public static boolean upstreamRewritten(byte[] bytes) {
+        byte[] raw = CURRENT_RAW_INPUT.get();
+        return raw != null && raw != bytes;
+    }
+
     public static byte[] enterTransform(byte[] rawBytes) {
         byte[] prev = CURRENT_RAW_INPUT.get();
         CURRENT_RAW_INPUT.set(rawBytes);
@@ -230,8 +235,7 @@ public final class DeobfRuntimeHelper {
         }
         // If an upstream transformer inside runTransformers already rewrote the classfile, keep
         // DeobfuscationTransformer's ClassWriter(COMPUTE_MAXS) pass so stale max_stack values get repaired.
-        byte[] expectedRaw = CURRENT_RAW_INPUT.get();
-        if (expectedRaw != null && expectedRaw != bytes) {
+        if (upstreamRewritten(bytes)) {
             return false;
         }
         if (className != null && (isBootOrJdkInternalName(className)

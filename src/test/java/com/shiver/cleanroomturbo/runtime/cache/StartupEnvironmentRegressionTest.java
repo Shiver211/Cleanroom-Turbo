@@ -20,13 +20,29 @@ class StartupEnvironmentRegressionTest {
         Files.writeString(mod, "new"); Files.setLastModifiedTime(mod, modStamp);
         assertNotEquals(changed, launch(dir, "mod"));
     }
+    @Test void debugComparesFilesWithoutChangingCacheIdentity(@TempDir Path dir) throws Exception {
+        Path config = Files.createDirectories(dir.resolve("config")).resolve("fugue.cfg");
+        Path mod = Files.createDirectories(dir.resolve("mods")).resolve("first.jar");
+        Files.writeString(config, "old");
+        Files.writeString(mod, "fixture");
+        String env = launch(dir, "normal");
+        assertFalse(Files.exists(dir.resolve("cache/cleanroom-turbo/startup-environment.properties")));
+        assertEquals(env, launch(dir, "debug-first"));
+        Files.writeString(config, "new");
+        Files.move(mod, mod.resolveSibling("second.jar"));
+        assertNotEquals(env, launch(dir, "debug-second"));
+        String log = Files.readString(dir.resolve("debug-second.log")).replace('\\', '/');
+        assertTrue(log.contains("Startup environment changed: config/fugue.cfg"), log);
+        assertTrue(log.contains("Startup environment removed: mods/first.jar"), log);
+        assertTrue(log.contains("Startup environment added: mods/second.jar"), log);
+    }
     private static String launch(Path dir, String phase) throws Exception {
         Path agent = Path.of("build/libs/cleanroom-turbo.jar").toAbsolutePath();
         String cp = String.join(java.io.File.pathSeparator, agent.toString(),
                 Path.of(StartupEnvironmentProbe.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
         Path output = dir.resolve(phase + ".log");
         var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java.exe").toString(),
-                "-Xmx128m", "-javaagent:" + agent, "-cp", cp, StartupEnvironmentProbe.class.getName())
+                "-Xmx128m", "-Dcleanroomturbo.debug=" + phase.startsWith("debug-"), "-javaagent:" + agent, "-cp", cp, StartupEnvironmentProbe.class.getName())
                 .directory(dir.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
         if (!process.waitFor(15, TimeUnit.SECONDS)) { process.destroyForcibly(); fail("环境指纹探针超时"); }
         String log = Files.readString(output); assertEquals(0, process.exitValue(), log);

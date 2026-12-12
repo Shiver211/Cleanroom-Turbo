@@ -58,27 +58,28 @@ class MixinCacheGuardTest {
             var pipeline=new TransformChainCache.Pipeline(List.of(instance),new Object[]{instance},new Object[]{instance},new TransformChainCache.Node[]{node},"fixture");
             Object transformer=proxyType.getField("transformer").get(null);
             Object processor=transformer.getClass().getField("processor").get(transformer);
-            var first=MixinCacheGuard.inspect(pipeline,"fixture.Ordinary");
+            int[] indices=pipeline.plan().regions()[0].mixins();
+            var first=MixinCacheGuard.inspect(pipeline,"fixture.Ordinary",indices);
             assertNotNull(first); assertTrue(first.unchanged());
             processor.getClass().getField("ct$configEpoch").setInt(processor,7);
             var configs=(List<Object>)processor.getClass().getField("configs").get(processor);
             configs.add(loader.loadClass(proxyType.getName()+"$Config").getConstructor().newInstance());
-            var second=MixinCacheGuard.inspect(pipeline,"fixture.Ordinary");
+            var second=MixinCacheGuard.inspect(pipeline,"fixture.Ordinary",indices);
             assertEquals(first.context(),second.context(),"无关配置批次不能改变普通类的持久化键");
             assertFalse(first.unchanged(),"执行期间新增配置仍须阻止保存");
-            assertNull(MixinCacheGuard.inspect(pipeline,"fixture.Target"),"真实 Mixin 目标须实时执行");
+            assertNull(MixinCacheGuard.inspect(pipeline,"fixture.Target",indices),"真实 Mixin 目标须实时执行");
             Object registry=transformer.getClass().getField("syntheticClassRegistry").get(transformer);
             var synthetic=(Map<String,Object>)registry.getClass().getField("classes").get(registry);
             synthetic.put("fixture/Generated",new Object());
-            assertNull(MixinCacheGuard.inspect(pipeline,"fixture.Generated"));
+            assertNull(MixinCacheGuard.inspect(pipeline,"fixture.Generated",indices));
             assertFalse(second.unchanged(),"执行期间生成类仍须阻止保存");
             Object nests=transformer.getClass().getField("nestHostCoprocessor").get(transformer);
             var hosts=(Map<String,Object>)nests.getClass().getField("nestHosts").get(nests);
             hosts.put("fixture/Host",new Object());
-            assertNull(MixinCacheGuard.inspect(pipeline,"fixture.Host"));
+            assertNull(MixinCacheGuard.inspect(pipeline,"fixture.Host",indices));
             Class<?> environmentType=loader.loadClass("org.spongepowered.asm.mixin.MixinEnvironment");
             environmentType.getField("phase").set(environmentType.getField("current").get(null),"INIT");
-            assertNotEquals(first.context(),MixinCacheGuard.inspect(pipeline,"fixture.Ordinary").context(),"Mixin phase 仍须隔离");
+            assertNotEquals(first.context(),MixinCacheGuard.inspect(pipeline,"fixture.Ordinary",indices).context(),"Mixin phase 仍须隔离");
         } finally { MixinCacheGuard.release(); }
     }
 

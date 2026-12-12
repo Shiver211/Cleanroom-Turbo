@@ -27,8 +27,7 @@ public final class MixinCacheGuard {
             return true;
         }
     }
-    static Guard inspect(TransformChainCache.Pipeline pipeline, String target) throws ReflectiveOperationException {
-        int[] indices=pipeline.plan().mixins();
+    static Guard inspect(TransformChainCache.Pipeline pipeline, String target, int[] indices) throws ReflectiveOperationException {
         if (indices.length==0) return EMPTY;
         var context = new StringBuilder();
         State[] processors = new State[indices.length];

@@ -1,6 +1,7 @@
 package com.shiver.cleanroomturbo.runtime.transform;
 
 import com.shiver.cleanroomturbo.runtime.bytecode.DeobfRuntimeHelper;
+import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.runtime.cache.PersistentByteCache;
 import com.shiver.cleanroomturbo.runtime.cache.RuntimeDiskCaches;
 import com.shiver.cleanroomturbo.runtime.cache.Sha256;
@@ -58,20 +59,26 @@ public final class TransformChainCache {
             return (TransformSnapshotCache.RuleState[]) rules.invoke(owner, key);
         }
     }
-    record Plan(int[] contextual, int[] mixins, int[] ends, boolean bypass) {
+    // 每个连续的可缓存区间独立校验；下标均为原链的位置，重放时不需要换算。
+    record Region(int start, int end, int[] contextual, int[] mixins) {}
+    record Plan(Region[] regions, int[] ends) {
         static Plan compile(Node[] nodes) {
             int[] contexts = new int[nodes.length], mixins = new int[nodes.length], ends = new int[nodes.length];
-            int c = 0, m = 0;
-            boolean bypass = false;
-            for (int i = 0; i < nodes.length; i++) {
-                Node node = nodes[i];
-                if (!node.eligible) bypass = true;
-                if (node.context != null || node.rules != null) contexts[c++] = i;
-                if (node.logicalName.equals(MIXIN)) mixins[m++] = i;
+            Region[] regions = new Region[nodes.length];
+            for (int i = 0; i < nodes.length;) {
+                if (!nodes[i].eligible) { i++; continue; }
+                int start = i, c = 0, m = 0;
+                while (i < nodes.length && nodes[i].eligible) {
+                    Node node = nodes[i];
+                    if (node.context != null || node.rules != null) contexts[c++] = i;
+                    if (node.logicalName.equals(MIXIN)) mixins[m++] = i;
+                    i++;
+                }
+                regions[start] = new Region(start, i, Arrays.copyOf(contexts, c), Arrays.copyOf(mixins, m));
             }
             for (int i = nodes.length - 1; i >= 0; i--)
-                ends[i] = nodes[i].environment.isEmpty() ? i : i + 1 == nodes.length ? i + 1 : ends[i + 1];
-            return new Plan(Arrays.copyOf(contexts,c), Arrays.copyOf(mixins,m), ends, bypass);
+                ends[i] = !nodes[i].eligible || nodes[i].environment.isEmpty() ? i : i + 1 == nodes.length ? i + 1 : ends[i + 1];
+            return new Plan(regions, ends);
         }
     }
     record Pipeline(List<?> source, Object[] instances, Object[] subjects, Node[] nodes, String signature, Plan plan) {
@@ -182,6 +189,7 @@ public final class TransformChainCache {
 
     private static CompletableFuture<Node> live(Class<?> type, MethodHandle invoke, Object reason) {
         nodeStatus.put(type.getName(), "live: " + reason);
+        if (TurboConfig.isDebug()) TurboConfig.debugLog("Live transform boundary: " + type.getName() + " (" + reason + ")");
         return CompletableFuture.completedFuture(new Node(invoke, "opaque", "", null, null, null, type.getName(), false, false, false));
     }
 
@@ -248,50 +256,67 @@ public final class TransformChainCache {
         }
         calls.increment();
         boolean cached = false;
-        CompleteTransformCache.Candidate complete = CompleteTransformCache.prepare(pipeline, name, target, bytes);
-        if (complete != null && complete.hit()) {
-            hits.increment();
-            if (complete.unchanged()) unchangedHits.increment();
-            skippedNodes.add(pipeline.nodes.length - complete.replayCount());
-            cachedCalls.increment();
-            return complete.restore(name, target, bytes);
-        }
         int live = 0;
         for (int start = 0; start < pipeline.nodes.length;) {
-            int end = pipeline.plan.ends[start];
-            if (end == start) {
-                bytes = invoke(pipeline, start++, name, target, bytes, complete);
+            Region region = pipeline.plan.regions[start];
+            if (region == null) {
+                bytes = invoke(pipeline, start++, name, target, bytes, null);
                 live++;
                 continue;
             }
-            String key = bytes == null ? null : key(pipeline, start, end, name, target, bytes);
-            byte[] saved = key == null ? null : cache.getShared(key);
-            if (saved != null && saved.length > 0 && saved[0] >= 0 && saved[0] <= 2) {
+            var complete = CompleteTransformCache.prepare(pipeline, region, name, target, bytes);
+            if (complete != null && complete.hit()) {
                 hits.increment();
+                if (complete.unchanged()) unchangedHits.increment();
+                skippedNodes.add(region.end - start - complete.replayCount());
+                bytes = complete.restore(name, target, bytes);
                 cached = true;
-                skippedNodes.add(end - start);
-                if (saved[0] == 0) unchangedHits.increment();
-                else bytes = saved[0] == 2 ? null : Arrays.copyOfRange(saved, 1, saved.length);
-            } else {
-                byte[] before = key == null ? null : bytes.clone();
-                if (key != null) misses.increment();
-                for (int i = start; i < end; i++) bytes = invoke(pipeline, i, name, target, bytes, complete);
-                live += end - start;
-                if (key != null) {
-                    byte[] result;
-                    if (bytes == null) result = new byte[]{2};
-                    else if (Arrays.equals(before, bytes)) result = new byte[]{0};
-                    else { result = new byte[bytes.length + 1]; result[0] = 1; System.arraycopy(bytes, 0, result, 1, bytes.length); }
-                    cache.putOwned(key, result);
-                    stores.increment();
-                }
+                start = region.end;
+                continue;
             }
-            start = end;
+            while (start < region.end) {
+                int end = pipeline.plan.ends[start];
+                if (end == start) {
+                    bytes = invoke(pipeline, start++, name, target, bytes, complete);
+                    live++;
+                    continue;
+                }
+                // 仅首段与区间入口共享同一次快照；后续节点可能原地改写输入。
+                var initial = start == region.start ? complete : null;
+                String key = bytes == null ? null : key(pipeline, start, end, name, target, bytes, initial);
+                byte[] saved = key == null ? null : cache.getShared(key);
+                if (saved != null && saved.length > 0 && saved[0] >= 0 && saved[0] <= 2) {
+                    hits.increment();
+                    cached = true;
+                    skippedNodes.add(end - start);
+                    if (saved[0] == 0) unchangedHits.increment();
+                    else bytes = saved[0] == 2 ? null : Arrays.copyOfRange(saved, 1, saved.length);
+                } else {
+                    byte[] before = key == null ? null : initial == null ? bytes.clone() : initial.original();
+                    if (key != null) misses.increment();
+                    for (int i = start; i < end; i++) bytes = invoke(pipeline, i, name, target, bytes, complete);
+                    live += end - start;
+                    if (key != null) {
+                        cache.putOwned(key, segmentResult(before, bytes));
+                        stores.increment();
+                    }
+                }
+                start = end;
+            }
+            if (complete != null) complete.store(bytes);
         }
-        liveNodes.add(live);
+        if (live != 0) liveNodes.add(live);
         if (cached) cachedCalls.increment();
-        if (complete != null) complete.store(bytes);
         return bytes;
+    }
+
+    private static byte[] segmentResult(byte[] before, byte[] bytes) {
+        if (bytes == null) return new byte[]{2};
+        if (Arrays.equals(before, bytes)) return new byte[]{0};
+        byte[] result = new byte[bytes.length + 1];
+        result[0] = 1;
+        System.arraycopy(bytes, 0, result, 1, bytes.length);
+        return result;
     }
 
     private static byte[] invoke(Pipeline pipeline, int index, String name, String target, byte[] bytes,
@@ -318,7 +343,8 @@ public final class TransformChainCache {
         }
     }
 
-    private static String key(Pipeline pipeline, int start, int end, String name, String target, byte[] bytes) {
+    private static String key(Pipeline pipeline, int start, int end, String name, String target, byte[] bytes,
+                              CompleteTransformCache.Candidate initial) {
         String environment = RuntimeDiskCaches.chainEnvironment();
         if (environment.isEmpty()) return null;
         try {
@@ -326,7 +352,7 @@ public final class TransformChainCache {
             var out = new DataOutputStream(data);
             PersistentTransformCache.writeString(out, name);
             PersistentTransformCache.writeString(out, target);
-            out.writeUTF(Sha256.of(bytes));
+            out.writeUTF(initial == null ? Sha256.of(bytes) : initial.hash());
             for (int i = start; i < end; i++) {
                 Context context = pipeline.nodes[i].context;
                 if (context != null) {

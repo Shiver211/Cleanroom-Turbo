@@ -49,7 +49,10 @@ public final class CompleteTransformProbe implements Opcodes {
             long second=System.nanoTime();
             check(counter(access)==count*2&&counter(deobf)==count*2,"热命中漏掉状态调用");
             if (!speculative) check(calls(list,0)==count*2,"关闭推测缓存后仍跳过了有副作用的未知节点");
-            if (!benchmark) verifyAccessAndInput(game,work,phase);
+            if (!benchmark) {
+                verifyAccessAndInput(game,work,phase);
+                verifyLiveBoundary(game,raw,phase,speculative);
+            }
             if(!benchmark&&phase.equals("warm")) {
                 long hits=CompleteTransformCache.stats().hits();
                 byte[] different=raw.clone(); different[different.length-1]^=1;
@@ -70,6 +73,29 @@ public final class CompleteTransformProbe implements Opcodes {
             System.out.printf(Locale.ROOT,"COMPLETE %s firstMs=%.3f secondMs=%.3f nodes=%d classes=%d%n",phase,(first-started)/1e6,(second-first)/1e6,list.size(),count);
             if(!benchmark) System.out.println(CompleteTransformCache.stats());
             RuntimeDiskCaches.close();
+        }
+    }
+    private static void verifyLiveBoundary(ClassLoader game, byte[] raw, String phase, boolean speculative) throws Throwable {
+        Object prefix=game.loadClass("fixture.Noop0").getConstructor().newInstance();
+        Object suffix=game.loadClass("fixture.Noop1").getConstructor().newInstance();
+        Object state=game.loadClass("fixture.StateAccessTransformer").getConstructor().newInstance();
+        // 缺少规则读取方法的节点必须每次执行，即使推测缓存已开启。
+        Object live=game.loadClass("fixture.BoundaryAccessTransformer").getConstructor().newInstance();
+        var chain=List.of(prefix,live,state,suffix);
+        TransformChainCache.awaitPipeline(chain);
+        int before=counter(prefix), after=counter(suffix), replays=counter(state);
+        for (int i=0;i<4;i++) {
+            live.getClass().getField("mask").setInt(null,i&1);
+            byte[] result=TransformChainCache.run(chain,"fixture.Split","fixture.Split",raw.clone());
+            check(result[0]==(byte)(raw[0]^(i&1)),"实时节点的原地改写丢失");
+        }
+        check(counter(live)==4 && counter(state)==replays+4,"分区漏调了实时节点或重放节点");
+        if (!speculative) {
+            check(counter(prefix)==before+4 && counter(suffix)==after+4,"关闭推测缓存后仍跳过了未审计节点");
+        } else {
+            boolean warm=phase.equals("warm");
+            check(counter(prefix)==before+(warm?0:1),"实时节点阻止了前段复用");
+            check(counter(suffix)==after+(warm?0:2),"后段没有按实际输入复用");
         }
     }
     private static void verifyAccessAndInput(ClassLoader game, Path work, String phase) throws Throwable {
@@ -204,6 +230,7 @@ public final class CompleteTransformProbe implements Opcodes {
             write(out,"fixture/StateAccessTransformer",transformer("fixture/StateAccessTransformer",true,false));
             write(out,"fixture/StateDeobfuscationTransformer",transformer("fixture/StateDeobfuscationTransformer",false,false));
             write(out,"fixture/Mutator",transformer("fixture/Mutator",false,true));
+            write(out,"fixture/BoundaryAccessTransformer",transformer("fixture/BoundaryAccessTransformer",false,true));
             write(out,"fixture/WrapperBase",wrapperBase());
             for(String name:List.of("SoundEngineFixTransformer","EventSubscriberTransformer","SideTransformer")) {
                 String binary="$wrapper/net/minecraftforge/fml/common/asm/transformers/"+name;
@@ -245,7 +272,11 @@ public final class CompleteTransformProbe implements Opcodes {
         var init=out.visitMethod(ACC_PUBLIC,"<init>","()V",null,null); init.visitCode(); init.visitVarInsn(ALOAD,0); init.visitMethodInsn(INVOKESPECIAL,"java/lang/Object","<init>","()V",false); init.visitInsn(RETURN); init.visitMaxs(0,0); init.visitEnd();
         var m=out.visitMethod(ACC_PUBLIC,"transform","(Ljava/lang/String;Ljava/lang/String;[B)[B",null,null); m.visitCode();
         m.visitFieldInsn(GETSTATIC,name,"calls","I"); m.visitInsn(ICONST_1); m.visitInsn(IADD); m.visitFieldInsn(PUTSTATIC,name,"calls","I");
-        if(mutate) { m.visitVarInsn(ALOAD,3); m.visitInsn(ICONST_0); m.visitInsn(DUP2); m.visitInsn(BALOAD); m.visitInsn(ICONST_1); m.visitInsn(IXOR); m.visitInsn(BASTORE); }
+        if(mutate) {
+            out.visitField(ACC_PUBLIC|ACC_STATIC,"mask","I",null,1).visitEnd();
+            m.visitVarInsn(ALOAD,3); m.visitInsn(ICONST_0); m.visitInsn(DUP2); m.visitInsn(BALOAD);
+            m.visitFieldInsn(GETSTATIC,name,"mask","I"); m.visitInsn(IXOR); m.visitInsn(BASTORE);
+        }
         m.visitVarInsn(ALOAD,3); m.visitInsn(ARETURN); m.visitMaxs(0,0); m.visitEnd();
         if(rules) { m=out.visitMethod(ACC_PUBLIC,"ct$ruleStates","(Ljava/lang/String;)[Lcom/shiver/cleanroomturbo/runtime/transform/TransformSnapshotCache$RuleState;",null,null); m.visitCode(); m.visitInsn(ICONST_0); m.visitTypeInsn(ANEWARRAY,"com/shiver/cleanroomturbo/runtime/transform/TransformSnapshotCache$RuleState"); m.visitInsn(ARETURN); m.visitMaxs(0,0); m.visitEnd(); }
         out.visitEnd(); return out.toByteArray();

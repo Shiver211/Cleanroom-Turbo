@@ -1,6 +1,7 @@
 package com.shiver.cleanroomturbo.runtime.transform;
 
 import com.shiver.cleanroomturbo.runtime.bytecode.BytePatternMatcher;
+import com.shiver.cleanroomturbo.runtime.bytecode.DeobfRuntimeHelper;
 import com.shiver.cleanroomturbo.runtime.cache.PersistentByteCache;
 import com.shiver.cleanroomturbo.runtime.cache.RuntimeDiskCaches;
 import com.shiver.cleanroomturbo.runtime.cache.Sha256;
@@ -11,7 +12,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.zip.CRC32;
 import java.util.zip.CRC32C;
 
-/** 原 JAR 的整链命中层：无变化也保存；有状态节点使用原输入检查点重放。 */
+/** 缓存整链或由实时节点隔开的区间；有状态节点使用原输入检查点重放。 */
 public final class CompleteTransformCache {
     private static final LongAdder hits=new LongAdder(), unchanged=new LongAdder(), misses=new LongAdder(), stores=new LongAdder(),
             bypasses=new LongAdder(), nonPure=new LongAdder(), skipped=new LongAdder(), replayed=new LongAdder();
@@ -22,48 +23,59 @@ public final class CompleteTransformCache {
     static void recordBypass() { bypasses.increment(); }
     private static Candidate bypass() { recordBypass(); return null; }
 
-    static Candidate prepare(TransformChainCache.Pipeline pipeline,String name,String target,byte[] input) {
+    static Candidate prepare(TransformChainCache.Pipeline pipeline,TransformChainCache.Region region,String name,String target,byte[] input) {
         PersistentByteCache cache=RuntimeDiskCaches.complete();
         if (cache==null||input==null||name==null||target==null) return null;
-        if (pipeline.plan().bypass()) return bypass();
         if (target.startsWith("$wrapper.")||target.contains(".mixin.")||target.contains(".mixins.")||target.contains("$md$")||target.contains("$Anonymous$")) return bypass();
         String environment=RuntimeDiskCaches.chainEnvironment();
         if (environment.isEmpty()) return bypass();
         try {
-            MixinCacheGuard.Guard guard=MixinCacheGuard.inspect(pipeline,target);
+            MixinCacheGuard.Guard guard=MixinCacheGuard.inspect(pipeline,target,region.mixins());
             if (guard==null) return bypass();
-            var contextBytes=new ByteArrayOutputStream(); var out=new DataOutputStream(contextBytes);
-            if (!guard.context().isEmpty()) out.writeUTF(guard.context());
-            for (int i : pipeline.plan().contextual()) {
-                var node=pipeline.nodes()[i];
-                if (node.context()!=null) {
-                    String current=node.context().read(pipeline.subjects()[i]);
-                    if (current==null) return bypass();
-                    out.writeInt(i); out.writeUTF(current);
-                }
-                if (node.rules()!=null) {
-                    var rules=node.readRules(pipeline.subjects()[i],name,target);
-                    if (rules==null) return bypass();
-                    if (rules.length>0) {
-                        out.writeInt(i); out.writeInt(rules.length);
-                        for (var rule:rules) PersistentTransformCache.writeRule(out,rule,false);
-                    }
-                }
+            String context = contextKey(pipeline,region,guard,name,target);
+            if (context==null) return bypass();
+            String hash=Sha256.of(input);
+            String scope="";
+            if (region.start()!=0 || region.end()!=pipeline.nodes().length) {
+                // 实时节点的输出可随调用改变；后段按实际输入分桶，不能只依赖原始类名。
+                scope="@"+region.start()+"-"+region.end()+"/";
+                if (region.start()!=0) scope+=(DeobfRuntimeHelper.upstreamRewritten(input)?"new/":"raw/")+hash+'/';
             }
-            String key=environment+'/'+pipeline.signature()+'/'+(name.equals(target)?target:name+'>'+target)
-                    +(contextBytes.size()==0?"":"/"+Sha256.of(contextBytes.toByteArray()));
+            String key=environment+'/'+pipeline.signature()+'/'+scope+(name.equals(target)?target:name+'>'+target)+context;
             byte[] data=cache.getShared(key);
             Entry entry=data==null ? null : decode(data);
-            // Foundation exposes mutable arrays before the first transformation.
-            String hash=Sha256.of(input);
             if (entry!=null&&entry.rawLength==input.length&&entry.rawHash.equals(hash)) {
                 hits.increment(); if (entry.output==null) unchanged.increment();
-                skipped.add(pipeline.nodes().length-entry.replay.size());
+                skipped.add(region.end()-region.start()-entry.replay.size());
                 return new Candidate(pipeline,cache,key,hash,input,guard,entry);
             }
             misses.increment();
             return new Candidate(pipeline,cache,key,hash,input,guard,null);
         } catch (ReflectiveOperationException|IOException|LinkageError e) { return bypass(); }
+    }
+
+    private static String contextKey(TransformChainCache.Pipeline pipeline,TransformChainCache.Region region,
+                                     MixinCacheGuard.Guard guard,String name,String target) throws ReflectiveOperationException,IOException {
+        if (guard.context().isEmpty() && region.contextual().length==0) return "";
+        var contextBytes=new ByteArrayOutputStream(); var out=new DataOutputStream(contextBytes);
+        if (!guard.context().isEmpty()) out.writeUTF(guard.context());
+        for (int i : region.contextual()) {
+            var node=pipeline.nodes()[i];
+            if (node.context()!=null) {
+                String current=node.context().read(pipeline.subjects()[i]);
+                if (current==null) return null;
+                out.writeInt(i); out.writeUTF(current);
+            }
+            if (node.rules()!=null) {
+                var rules=node.readRules(pipeline.subjects()[i],name,target);
+                if (rules==null) return null;
+                if (rules.length>0) {
+                    out.writeInt(i); out.writeInt(rules.length);
+                    for (var rule:rules) PersistentTransformCache.writeRule(out,rule,false);
+                }
+            }
+        }
+        return contextBytes.size()==0?"":"/"+Sha256.of(contextBytes.toByteArray());
     }
 
     static final class Candidate {
@@ -84,6 +96,8 @@ public final class CompleteTransformCache {
             checkpoints=entry==null?new ArrayList<>():null;
         }
         boolean hit() { return entry!=null; }
+        String hash() { return hash; }
+        byte[] original() { return original; }
         boolean unchanged() { return entry.output==null; }
         int replayCount() { return entry.replay.size(); }
         byte[] restore(String name,String target,byte[] input) throws Throwable {
