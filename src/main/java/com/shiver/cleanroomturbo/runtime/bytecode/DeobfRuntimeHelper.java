@@ -31,11 +31,52 @@ public final class DeobfRuntimeHelper {
     private static volatile Map<String, Map<String, String>> fieldNameMaps;
     private static volatile Consumer<String> findAndMergeConsumer;
     private static volatile BiFunction<String, String, String> getFieldTypeFn;
+    private static volatile MethodHandle mergeSuperMapsHandle;
 
     private static final ConcurrentHashMap<String, Boolean> HAS_MAPPING_CACHE = new ConcurrentHashMap<>(4096);
     private static final ConcurrentHashMap<String, ConcurrentHashMap<String, String>> STATIC_FIELD_DESC_CACHE = new ConcurrentHashMap<>(128);
     private static final ConcurrentHashMap<String, ClassFileScanner.SuperHeader> SUPER_HEADER_CACHE = new ConcurrentHashMap<>(8192);
     private static final ThreadLocal<byte[]> CURRENT_RAW_INPUT = new ThreadLocal<>();
+    private static final ThreadLocal<DeobfTrace> ACTIVE_DEOBF_TRACE = new ThreadLocal<>();
+
+    public static final class DeobfTrace {
+        public boolean merged;
+        public String internalName;
+        public String superName;
+        public String[] interfaces;
+    }
+
+    public static DeobfTrace beginDeobfTrace() {
+        DeobfTrace prev = ACTIVE_DEOBF_TRACE.get();
+        ACTIVE_DEOBF_TRACE.set(new DeobfTrace());
+        return prev;
+    }
+
+    public static DeobfTrace endDeobfTrace(DeobfTrace prev) {
+        DeobfTrace current = ACTIVE_DEOBF_TRACE.get();
+        if (prev == null) ACTIVE_DEOBF_TRACE.remove();
+        else ACTIVE_DEOBF_TRACE.set(prev);
+        return current;
+    }
+
+    public static boolean canFastReplayDeobf() {
+        return initialized && mergeSuperMapsHandle != null;
+    }
+
+    public static void replayCachedDeobf(boolean merged, String internalName, String superName, String[] interfaces) throws Throwable {
+        if (internalName == null || internalName.isEmpty()) return;
+        if (superName != null) {
+            recordSuperHeader(internalName, new ClassFileScanner.SuperHeader(superName, interfaces));
+        }
+        if (!merged) return;
+        Map<String, Map<String, String>> mm = methodNameMaps;
+        if (mm != null && mm.containsKey(internalName)) return;
+        MethodHandle merge = mergeSuperMapsHandle;
+        if (merge != null && superName != null) {
+            String[] ifaces = interfaces != null ? interfaces : new String[0];
+            merge.invokeExact(internalName, superName, ifaces);
+        }
+    }
 
     public static boolean upstreamRewritten(byte[] bytes) {
         byte[] raw = CURRENT_RAW_INPUT.get();
@@ -79,6 +120,7 @@ public final class DeobfRuntimeHelper {
             methodNameMaps = fieldNameMaps = null;
             findAndMergeConsumer = null;
             getFieldTypeFn = null;
+            mergeSuperMapsHandle = null;
             return;
         }
         Set<String> keys = new HashSet<>(Math.max(16, (int) (classNameBiMap.size() / 0.75f) + 1));
@@ -139,6 +181,19 @@ public final class DeobfRuntimeHelper {
         } else {
             getFieldTypeFn = null;
         }
+        if (remapper != null) {
+            try {
+                Method mergeMethod = remapper.getClass().getDeclaredMethod("mergeSuperMaps", String.class, String.class, String[].class);
+                mergeMethod.setAccessible(true);
+                mergeSuperMapsHandle = MethodHandles.lookup().unreflect(mergeMethod)
+                        .bindTo(remapper)
+                        .asType(MethodType.methodType(void.class, String.class, String.class, String[].class));
+            } catch (Throwable ignored) {
+                mergeSuperMapsHandle = null;
+            }
+        } else {
+            mergeSuperMapsHandle = null;
+        }
         initialized = true;
         TurboConfig.debugLog("DeobfRuntimeHelper initialized with " + keys.size() + " class keys ("
                 + changedClasses.size() + " changed classes, " + changedMembers.size() + " changed member names)");
@@ -192,11 +247,24 @@ public final class DeobfRuntimeHelper {
     public static void recordSuperHeader(String internalName, ClassFileScanner.SuperHeader header) {
         if (internalName != null && !internalName.isEmpty() && header != null) {
             SUPER_HEADER_CACHE.putIfAbsent(internalName, header);
+            DeobfTrace trace = ACTIVE_DEOBF_TRACE.get();
+            if (trace != null && trace.internalName == null) {
+                trace.internalName = internalName;
+                trace.superName = header.superName;
+                trace.interfaces = header.interfaces;
+            }
         }
     }
 
     public static void recordSuperHeader(String internalName, String superName, String[] interfaces) {
         if (internalName != null && !internalName.isEmpty() && superName != null) {
+            DeobfTrace trace = ACTIVE_DEOBF_TRACE.get();
+            if (trace != null && !trace.merged) {
+                trace.merged = true;
+                trace.internalName = internalName;
+                trace.superName = superName;
+                trace.interfaces = interfaces;
+            }
             if (!SUPER_HEADER_CACHE.containsKey(internalName)) {
                 SUPER_HEADER_CACHE.putIfAbsent(internalName, new ClassFileScanner.SuperHeader(superName, interfaces));
             }

@@ -73,5 +73,24 @@ class TransformChainRegressionTest {
             assertTrue(log.contains("CHAIN " + phase + " hits=" + (phase.equals("cold") ? 0 : 4)), log);
         }
     }
+    @Test void liveTransformersExclusionKeepsMatchingTransformerLiveAcrossJvms(@TempDir Path dir) throws Exception {
+        Path agent = Path.of("build/libs/cleanroom-turbo.jar").toAbsolutePath();
+        String cp = String.join(java.io.File.pathSeparator, agent.toString(), location(DelegatedLegacyProbe.class),
+                location(ClassReader.class), location(ClassNode.class));
+        for (String phase : new String[]{"cold", "warm"}) {
+            Path output = dir.resolve("live-exclusion-" + phase + ".log");
+            var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java.exe").toString(),
+                    "-Xmx256m", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
+                    "-Dcleanroomturbo.liveTransformers=fixture.Observer*",
+                    "-javaagent:" + agent + "=cacheDir=" + dir.resolve("cache"),
+                    "-cp", cp, DelegatedLegacyProbe.class.getName(), phase, dir.toString())
+                    .redirectErrorStream(true).redirectOutput(output.toFile()).start();
+            if (!process.waitFor(45, TimeUnit.SECONDS)) { process.destroyForcibly(); fail("liveTransformers 探针超时"); }
+            String log = Files.readString(output);
+            assertEquals(0, process.exitValue(), log);
+            assertTrue(log.contains("LIVE_EXCLUSION " + phase + " OK"), log);
+            assertTrue(log.contains("Live transformer exclusions: [fixture.Observer*]"), log);
+        }
+    }
     private static String location(Class<?> type) throws Exception { return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString(); }
 }

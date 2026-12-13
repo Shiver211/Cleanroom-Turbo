@@ -1,8 +1,12 @@
 package com.shiver.cleanroomturbo.agent;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Runtime feature flags and logging helper configured from agent arguments and system properties.
@@ -18,6 +22,8 @@ public final class TurboConfig {
     private static volatile boolean discoverer = getBoolProp("cleanroomturbo.discoverer", true);
     private static volatile boolean discoveryCache = getBoolProp("cleanroomturbo.discoveryCache", true);
     private static volatile boolean transformCache = getBoolProp("cleanroomturbo.transformCache", true);
+    private static volatile boolean speculativeTransforms = getBoolProp("cleanroomturbo.speculativeTransforms", true);
+    private static final LiveMatcher liveTransformers = LiveMatcher.parse(System.getProperty("cleanroomturbo.liveTransformers"));
     private static volatile boolean diskCache = getBoolProp("cleanroomturbo.diskCache", true);
     private static volatile boolean classBytesDiskCache = getBoolProp("cleanroomturbo.classBytesDiskCache", true);
     private static volatile boolean classBytesPreload = getBoolProp("cleanroomturbo.classBytesPreload", true);
@@ -68,6 +74,9 @@ public final class TurboConfig {
         }
         if (parsed.containsKey("transformCache")) {
             transformCache = Boolean.parseBoolean(parsed.get("transformCache"));
+        }
+        if (parsed.containsKey("speculativeTransforms")) {
+            speculativeTransforms = Boolean.parseBoolean(parsed.get("speculativeTransforms"));
         }
         if (parsed.containsKey("diskCache")) diskCache = Boolean.parseBoolean(parsed.get("diskCache"));
         if (parsed.containsKey("classBytesDiskCache")) classBytesDiskCache = Boolean.parseBoolean(parsed.get("classBytesDiskCache"));
@@ -182,6 +191,63 @@ public final class TurboConfig {
 
     public static boolean isTransformCacheEnabled() {
         return classloader && cleanmix && transformCache;
+    }
+
+    public static boolean isSpeculativeTransformsEnabled() {
+        return speculativeTransforms;
+    }
+
+    public static boolean isLiveTransformer(String rawClassName, String logicalClassName) {
+        return liveTransformers.matches(rawClassName, logicalClassName);
+    }
+
+    public static List<String> getLiveTransformerRules() {
+        return liveTransformers.rules;
+    }
+
+    private record LiveMatcher(List<String> rules, Set<String> exact, String[] prefixes) {
+        static final LiveMatcher EMPTY = new LiveMatcher(List.of(), Set.of(), new String[0]);
+
+        static LiveMatcher parse(String propValue) {
+            LinkedHashSet<String> allRules = new LinkedHashSet<>();
+            addTokens(allRules, propValue);
+            if (allRules.isEmpty()) return EMPTY;
+            Set<String> exact = new LinkedHashSet<>();
+            List<String> prefixes = new ArrayList<>();
+            for (String rule : allRules) {
+                if (rule.endsWith("*")) {
+                    String prefix = rule.substring(0, rule.length() - 1);
+                    if (!prefix.isEmpty()) prefixes.add(prefix);
+                } else if (rule.endsWith(".")) {
+                    prefixes.add(rule);
+                } else {
+                    exact.add(rule);
+                }
+            }
+            return new LiveMatcher(List.copyOf(allRules), Set.copyOf(exact), prefixes.toArray(String[]::new));
+        }
+
+        private static void addTokens(Set<String> out, String raw) {
+            if (raw == null || raw.isBlank()) return;
+            for (String token : raw.split("[,;|\\s]+")) {
+                String trimmed = token.trim();
+                if (!trimmed.isEmpty()) out.add(trimmed);
+            }
+        }
+
+        boolean matches(String rawName, String logicalName) {
+            if (exact.isEmpty() && prefixes.length == 0) return false;
+            return matchesSingle(rawName) || (logicalName != null && !logicalName.equals(rawName) && matchesSingle(logicalName));
+        }
+
+        private boolean matchesSingle(String name) {
+            if (name == null || name.isEmpty()) return false;
+            if (exact.contains(name)) return true;
+            for (String prefix : prefixes) {
+                if (name.startsWith(prefix)) return true;
+            }
+            return false;
+        }
     }
 
     public static String getCacheDir() {

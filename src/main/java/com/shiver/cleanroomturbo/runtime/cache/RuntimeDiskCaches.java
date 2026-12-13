@@ -168,8 +168,15 @@ public final class RuntimeDiskCaches {
             current.transforms.close();
             TurboConfig.info("Transform disk cache: " + current.transforms.stats() + ", usable=" + PersistentTransformCache.stats());
         }
-        if (current.chains != null) current.chains.close();
-        if (current.complete != null) current.complete.close();
+        if (current.chains != null) {
+            current.chains.close();
+            TurboConfig.info("Chain cache: " + TransformChainCache.stats());
+        }
+        if (current.complete != null) {
+            current.complete.close();
+            TurboConfig.info("Complete cache: " + CompleteTransformCache.stats()
+                    + ", fastDeobfReplays=" + CompleteTransformCache.fastDeobfReplays());
+        }
         if (current.discovery != null) current.discovery.close();
         ArchiveResourceIndex.releasePreloadedClasses();
         TransformChainCache.release();

@@ -7,6 +7,64 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StartupEnvironmentRegressionTest {
+    @Test void generatedConfigChangesReuseBothCachesAcrossLaunches(@TempDir Path dir) throws Exception {
+        Path config = Files.createDirectories(dir.resolve("config"));
+        Path splash = config.resolve("splash.properties");
+        Path entities = config.resolve("xaerominimap_entities.json");
+        Path amulet = Files.createDirectories(config.resolve("astralsorcery")).resolve("amulet_enchantments.cfg");
+        Path ui = config.resolve("neofontrender-ui-enhancements.toml");
+        String cfg = "# Configuration file\ndata {\n    # [default: a,b]\n    S:data <\n        a\n        b\n    >\n}\n";
+        Files.writeString(splash, "#Sun Dec 13 12:00:00 CST 2026\nenabled=true\nrotate=false\n");
+        Files.writeString(entities, "{\"list\":[{\"a\":1,\"b\":2}],\"name\":\"root\"}");
+        Files.writeString(amulet, cfg);
+        String first = launch(dir, "initial", "miss");
+
+        Files.writeString(splash, "#Sun Dec 13 12:01:00 CST 2026\r\nrotate=false\r\nenabled=true\r\n");
+        Files.writeString(entities, "{ \"name\":\"root\", \"list\":[{\"b\":2, \"a\":1}] }");
+        Files.writeString(amulet, cfg.replace("default: a,b", "default: b,a"));
+        Files.writeString(ui, "[mainMenu.continueGame]\nlastIdentifier = \"World A\"\nenabled = true\n");
+        assertEquals(first, launch(dir, "rewritten", "hit"));
+
+        Files.writeString(ui, "[cursor]\nenabled = false\n");
+        assertEquals(first, launch(dir, "ui-changed", "hit"));
+        Files.delete(ui);
+        assertEquals(first, launch(dir, "ui-removed", "hit"));
+        Files.writeString(splash, "enabled=false\nrotate=false\n");
+        assertNotEquals(first, launch(dir, "setting", "miss"));
+    }
+
+    @Test void valuesAndOrderSensitiveDataStillInvalidate(@TempDir Path dir) throws Exception {
+        String cfg = "# Configuration file\ndata {\n    S:data <\n        #one\n        two\n    >\n}\n";
+        assertChange(dir, "list.cfg", cfg, cfg.replace("#one", "#other"));
+        assertChange(dir, "custom.cfg", "#one", "#two");
+        assertChange(dir, "splash.properties", "enabled=true", "enabled=false");
+        assertChange(dir, "test.properties", "k=a\\\n#one", "k=a\\\n#two");
+        assertChange(dir, "test.properties", "k=a\\u12xy", "k=a\\u12xz");
+        assertChange(dir, "mod.json", "[1,2]", "[2,1]");
+        assertChange(dir, "mod.json", "{\"n\":0}", "{\"n\":0.0}");
+        assertChange(dir, "mod.json", "{\"k\":\"a:b\"}", "{\"k:a\":\"b\"}");
+        assertChange(dir, "mod.json", "{\"a\":1}", "{1:an1;}");
+        assertChange(dir, "mod.json", "{\"k\":true}", "{\"k\":false}");
+        assertChange(dir, "mod.json", "{\"k\":1}", "{\"k\":\"1\"}");
+        assertChange(dir, "mod.json", "{\"k\":1,\"k\":2}", "{\"k\":3,\"k\":2}");
+        assertChange(dir, "mod.json", "{} first", "{} second");
+        String field = "lastIdentifier = \"A\"";
+        Files.createDirectories(dir.resolve("custom_mod"));
+        assertChange(dir, "custom_mod/neofontrender-ui-enhancements.toml", "enabled = true", "enabled = false");
+        assertChange(dir, "other.toml", "[mainMenu.continueGame]\n" + field, "[mainMenu.continueGame]\nlastIdentifier = \"B\"");
+    }
+
+    private static void assertChange(Path dir, String name, String before, String after) throws Exception {
+        Files.writeString(dir.resolve(name), before);
+        var initial = StartupEnvironment.scanConfigs(dir);
+        assertNotNull(initial);
+        assertTrue(initial.containsKey("config/" + name));
+        Files.writeString(dir.resolve(name), after);
+        var changed = StartupEnvironment.scanConfigs(dir);
+        assertNotNull(changed);
+        assertNotEquals(initial, changed, name);
+    }
+
     @Test void bothChainCachesKeepOnlyTheCurrentModVersion(@TempDir Path dir) throws Exception {
         Path mod = Files.createDirectories(dir.resolve("mods")).resolve("sample.jar");
         Path cache = dir.resolve("cache/cleanroom-turbo");
@@ -58,6 +116,51 @@ class StartupEnvironmentRegressionTest {
         assertTrue(log.contains("Startup environment changed: config/fugue.cfg"), log);
         assertTrue(log.contains("Startup environment removed: mods/first.jar"), log);
         assertTrue(log.contains("Startup environment added: mods/second.jar"), log);
+    }
+
+    @Test void arbitraryThirdPartyConfigsInvalidateAndVolatileFilesAreIgnored(@TempDir Path dir) throws Exception {
+        Path toml = Files.createDirectories(dir.resolve("config/custom_mod")).resolve("core.toml");
+        Path json = dir.resolve("config/actinium-options.json");
+        Path worldSettings = Files.createDirectories(dir.resolve("config/jei")).resolve("worldSettings.cfg");
+        Path history = dir.resolve("config/ae2_recent_search_history.json");
+        Path timings = dir.resolve("config/cleanroom_load_timings.dat");
+        Path quest = Files.createDirectories(dir.resolve("config/quests")).resolve("chapter.snbt");
+        Path cacheCfg = Files.createDirectories(dir.resolve("config/cache")).resolve("temp.cfg");
+        Path hugeJson = Files.createDirectories(dir.resolve("config/machinery")).resolve("huge.json");
+
+        Files.writeString(toml, "enabled = true\n");
+        Files.writeString(json, "{\"fast\":true}");
+        Files.writeString(worldSettings, "overlay=true");
+        Files.writeString(history, "[\"iron\"]");
+        Files.writeString(timings, "123");
+        Files.writeString(quest, "{id: 1}");
+        Files.writeString(cacheCfg, "cached=1");
+        Files.write(hugeJson, new byte[300 * 1024]);
+
+        String base = launch(dir, "base");
+
+        // Mutating volatile / non-config / oversized-json files must NOT invalidate cache.
+        Files.writeString(worldSettings, "overlay=false");
+        Files.writeString(history, "[\"gold\"]");
+        Files.writeString(timings, "456");
+        Files.writeString(quest, "{id: 2}");
+        Files.writeString(cacheCfg, "cached=2");
+        Files.write(hugeJson, new byte[310 * 1024]);
+        assertEquals(base, launch(dir, "volatile-unchanged"));
+
+        // Mutating any arbitrary third-party TOML / JSON / properties config MUST invalidate cache.
+        Files.writeString(toml, "enabled = false\n");
+        String afterToml = launch(dir, "after-toml");
+        assertNotEquals(base, afterToml);
+
+        Files.writeString(json, "{\"fast\":false}");
+        String afterJson = launch(dir, "after-json");
+        assertNotEquals(afterToml, afterJson);
+
+        Path addedProp = dir.resolve("config/new_mod.properties");
+        Files.writeString(addedProp, "patch=true\n");
+        String afterAdd = launch(dir, "after-add");
+        assertNotEquals(afterJson, afterAdd);
     }
     private static String launch(Path dir, String phase, String... args) throws Exception {
         Path agent = Path.of("build/libs/cleanroom-turbo.jar").toAbsolutePath();

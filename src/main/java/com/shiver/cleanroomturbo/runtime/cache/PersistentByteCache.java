@@ -37,12 +37,14 @@ public final class PersistentByteCache implements AutoCloseable {
     private final ConcurrentHashMap<String, Set<String>> preloadKeys = new ConcurrentHashMap<>();
     private final ExecutorService worker;
     private final ConcurrentHashMap<String, Record> records = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, byte[]> directMemory;
     private final LinkedHashMap<String, byte[]> memory = new LinkedHashMap<>(256, .75f, true);
     private final LinkedHashMap<String, byte[]> pending = new LinkedHashMap<>();
     private final AtomicBoolean scheduled = new AtomicBoolean();
     private final LongAdder memoryHits = new LongAdder(), diskHits = new LongAdder(), misses = new LongAdder();
     private final LongAdder writes = new LongAdder(), failures = new LongAdder();
     private final LongAdder sequentialReads = new LongAdder(), indexedPasses = new LongAdder();
+    private final java.util.concurrent.atomic.AtomicLong directMemoryBytes = new java.util.concurrent.atomic.AtomicLong();
     private long memoryBytes, pendingBytes;
     private volatile FileChannel channel;
     private FileChannel guard;
@@ -80,6 +82,7 @@ public final class PersistentByteCache implements AutoCloseable {
         this.maxDisk = maxDisk;
         this.memoryOnly = memoryOnly;
         this.preloadIndexed = preloadIndexed;
+        this.directMemory = memoryOnly ? new ConcurrentHashMap<>(4096) : null;
         worker = Executors.newSingleThreadExecutor(r -> {
             var t = new Thread(r, "CleanroomTurbo-" + file.getFileName());
             t.setDaemon(true);
@@ -168,6 +171,15 @@ public final class PersistentByteCache implements AutoCloseable {
     }
 
     private byte[] lookup(String key, boolean promote) {
+        if (directMemory != null) {
+            byte[] value = directMemory.get(key);
+            if (value != null) {
+                memoryHits.increment();
+                return value;
+            }
+            misses.increment();
+            return null;
+        }
         synchronized (memory) {
             byte[] value = memory.get(key);
             if (value != null) {
@@ -195,6 +207,11 @@ public final class PersistentByteCache implements AutoCloseable {
 
     /** 仅供启动缓存内部解码；调用方不得修改或向外返回此数组。 */
     public byte[] getShared(String key) {
+        if (directMemory != null) {
+            byte[] value = directMemory.get(key);
+            if (value != null) memoryHits.increment(); else misses.increment();
+            return value;
+        }
         synchronized (memory) {
             byte[] value = memory.get(key);
             if (value != null) memoryHits.increment(); else misses.increment();
@@ -305,6 +322,13 @@ public final class PersistentByteCache implements AutoCloseable {
 
     private void remember(String key, byte[] value) {
         if (value.length > maxMemory) return;
+        if (directMemory != null) {
+            if (directMemoryBytes.get() + value.length <= maxMemory || directMemory.containsKey(key)) {
+                byte[] previous = directMemory.put(key, value);
+                directMemoryBytes.addAndGet(value.length - (previous == null ? 0 : previous.length));
+            }
+            return;
+        }
         synchronized (memory) {
             byte[] previous = memory.put(key, value);
             if (preloadIndexed && key.length() > 64 && key.charAt(64) == '/')
@@ -380,6 +404,10 @@ public final class PersistentByteCache implements AutoCloseable {
 
     public Stats stats() {
         synchronized (pending) {
+            if (directMemory != null) {
+                return new Stats(memoryHits.sum(), diskHits.sum(), misses.sum(), writes.sum(), failures.sum(),
+                        records.size(), directMemoryBytes.get(), pendingBytes, sequentialReads.sum(), indexedPasses.sum());
+            }
             synchronized (memory) {
                 return new Stats(memoryHits.sum(), diskHits.sum(), misses.sum(), writes.sum(), failures.sum(),
                         records.size(), memoryBytes, pendingBytes, sequentialReads.sum(), indexedPasses.sum());
@@ -388,6 +416,11 @@ public final class PersistentByteCache implements AutoCloseable {
     }
 
     public void clearResidentBytes() {
+        if (directMemory != null) {
+            directMemory.clear();
+            directMemoryBytes.set(0);
+            return;
+        }
         synchronized (memory) { memory.clear(); memoryBytes = 0; }
     }
 

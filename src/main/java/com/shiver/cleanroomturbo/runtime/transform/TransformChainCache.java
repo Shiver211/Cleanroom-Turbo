@@ -1,33 +1,37 @@
 package com.shiver.cleanroomturbo.runtime.transform;
 
-import com.shiver.cleanroomturbo.runtime.bytecode.DeobfRuntimeHelper;
 import com.shiver.cleanroomturbo.agent.TurboConfig;
+import com.shiver.cleanroomturbo.runtime.bytecode.DeobfRuntimeHelper;
+import com.shiver.cleanroomturbo.runtime.cache.FastHash;
 import com.shiver.cleanroomturbo.runtime.cache.PersistentByteCache;
 import com.shiver.cleanroomturbo.runtime.cache.RuntimeDiskCaches;
 import com.shiver.cleanroomturbo.runtime.cache.Sha256;
 
 import java.io.*;
 import java.lang.invoke.*;
-import java.lang.reflect.Method;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.concurrent.atomic.LongAdder;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.LongAdder;
 
-/** 有状态节点每次执行，纯节点之间缓存整段，包含无变化标记。 */
+/** 有状态节点每次执行或走轻量状态重放，纯节点及已审计确定性核心模组缓存整段/整链。 */
 public final class TransformChainCache {
     private static final String FORGE = "net.minecraftforge.fml.common.asm.transformers.";
     private static final String ANGELICA = "com.gtnewhorizons.angelica.loading.fml.transformers.AngelicaRedirectorTransformer";
     private static final String COLOR = "com.isgk.colorblock.core.transformer.ColorBlockTransformer";
     private static final String MIXIN = "org.spongepowered.asm.mixin.transformer.Proxy";
-    private static final boolean SPECULATIVE = Boolean.parseBoolean(System.getProperty("cleanroomturbo.speculativeTransforms", "true"));
-    private static final Map<String,String> GUARDED = Map.of(
+    private static final String FOAMFIX = "pl.asie.foamfix.coremod.FoamFixTransformer";
+    private static final String FOAMFIX_AT = "pl.asie.foamfix.coremod.FoamFixAT";
+
+    private static final Map<String, String> GUARDED = Map.of(
             FORGE + "AccessTransformer", "e343b4cb8ea8b33909b7c60947ffa62e094946637ff81ac250196478700ed331",
             FORGE + "ModAccessTransformer", "cb9b4145a0902d24eaa892f7590089cc3e6fa82f4cef4c84a6483dc0abf6d8e7",
             FORGE + "DeobfuscationTransformer", "6429827ce9ec51c477bda8eb5e73c938a90bed963c1eeeedabebb05767fb0190",
             MIXIN, "f98512c1186198aee2e62a84426db3c4e1ff46d6a180f333817568c108bf788b");
+
     private static final Map<String, String> PURE = Map.ofEntries(
             Map.entry(FORGE + "SoundEngineFixTransformer", "ff18fbee6467f83b9e875fb57d61211c1086c337912cf7f227652c3cde8db821"),
             Map.entry(FORGE + "EventSubscriberTransformer", "fe33fc2eef25c1529ee8f7d29e297dc0e4de202e93199c7b97a6bb75c36e1f43"),
@@ -40,27 +44,78 @@ public final class TransformChainCache {
             Map.entry(FORGE + "TerminalTransformer", "5e1384350db74dceffa7d468f96f6a9dd111de2bd472d9363ee5f76ab1967f19"),
             Map.entry(COLOR, "357cc9fd8c5707572e923b45c39c51760d7f7292f1a6d4627a84391f99600135"),
             Map.entry(ANGELICA, "80354ade743a1f9cae56d91f7a794ed2f1916724052f14525205fb79d2920f9e"));
+
     private static final LongAdder hits = new LongAdder(), unchangedHits = new LongAdder(), misses = new LongAdder(),
-            stores = new LongAdder(), skippedNodes = new LongAdder(), liveNodes = new LongAdder(), calls = new LongAdder(), cachedCalls = new LongAdder();
+            stores = new LongAdder(), skippedNodes = new LongAdder(), liveNodes = new LongAdder(),
+            calls = new LongAdder(), cachedCalls = new LongAdder();
+
     public record Stats(long hits, long unchangedHits, long misses, long stores, long skippedNodes, long liveNodes, long calls, long cachedCalls) {}
-    @FunctionalInterface interface Context { String read(Object transformer) throws ReflectiveOperationException; }
-    record Node(MethodHandle invoke, String implementation, String environment, Method rules, Context context,
-                Field delegate, String logicalName, boolean eligible, boolean replay, boolean allowedChanges) {
+
+    @FunctionalInterface interface Context { String read(Object transformer) throws Throwable; }
+
+    record Node(MethodHandle invoke, String implementation, String environment, MethodHandle rules, Context context,
+                Field delegate, String logicalName, boolean eligible, boolean replay, boolean allowedChanges,
+                boolean legacyDirect) {
+        Node(MethodHandle invoke, String implementation, String environment, MethodHandle rules, Context context,
+             Field delegate, String logicalName, boolean eligible, boolean replay, boolean allowedChanges) {
+            this(invoke, implementation, environment, rules, context, delegate, logicalName,
+                    eligible, replay, allowedChanges, false);
+        }
+
+        Node withDelegatedInvoke(MethodHandle legacyInvoke, boolean directLegacy) {
+            return new Node(legacyInvoke, implementation, environment, rules, context, delegate, logicalName,
+                    eligible, replay, allowedChanges && !directLegacy, directLegacy);
+        }
+
         // Only direct, fingerprint-checked Forge implementations read their checkpoint without retaining it.
         boolean readOnlyReplay() {
-            return eligible && replay && delegate == null && (logicalName.equals(FORGE + "AccessTransformer")
+            return !legacyDirect && eligible && replay && delegate == null && (logicalName.equals(FORGE + "AccessTransformer")
                     || logicalName.equals(FORGE + "ModAccessTransformer")
                     || logicalName.equals(FORGE + "DeobfuscationTransformer"));
         }
 
-        TransformSnapshotCache.RuleState[] readRules(Object owner, String name, String target) throws ReflectiveOperationException {
+        boolean isFastDeobf() {
+            return !legacyDirect && eligible && replay && delegate == null && logicalName.equals(FORGE + "DeobfuscationTransformer");
+        }
+
+        boolean isVerifiedAt() {
+            return !legacyDirect && eligible && replay && rules != null && (logicalName.equals(FORGE + "AccessTransformer")
+                    || logicalName.equals(FORGE + "ModAccessTransformer")
+                    || logicalName.equals(FOAMFIX_AT));
+        }
+
+        boolean isFoamFix() {
+            return !legacyDirect && logicalName.equals(FOAMFIX);
+        }
+
+        // Single-node regions containing only one of Forge's already inline-fast-skipped transformers are
+        // orders of magnitude faster to run directly (~50 ns) than hashing and querying CompleteTransformCache (~5 us).
+        boolean isTrivialFastForge() {
+            return !legacyDirect && eligible && delegate == null && (
+                    logicalName.equals(FORGE + "SideTransformer")
+                    || logicalName.equals(FORGE + "EventSubscriberTransformer")
+                    || logicalName.equals(FORGE + "MarkerTransformer")
+                    || logicalName.equals(FORGE + "SoundEngineFixTransformer")
+                    || logicalName.equals(FORGE + "TerminalTransformer")
+                    || logicalName.equals(FORGE + "AccessTransformer")
+                    || logicalName.equals(FORGE + "ModAccessTransformer"));
+        }
+
+        TransformSnapshotCache.RuleState[] readRules(Object owner, String name, String target) throws Throwable {
             // Marker uses the original name. AT reads modifiers.get(transformedName).
             String key = logicalName.equals(FORGE + "MarkerTransformer") ? name : target;
-            return (TransformSnapshotCache.RuleState[]) rules.invoke(owner, key);
+            return (TransformSnapshotCache.RuleState[]) rules.invokeExact(owner, key);
         }
     }
+
     // 每个连续的可缓存区间独立校验；下标均为原链的位置，重放时不需要换算。
-    record Region(int start, int end, int[] contextual, int[] mixins) {}
+    record Region(int start, int end, int[] contextual, int[] mixins,
+                  ConcurrentHashMap<String, String> staticContextCache) {
+        Region(int start, int end, int[] contextual, int[] mixins) {
+            this(start, end, contextual, mixins, new ConcurrentHashMap<>(8));
+        }
+    }
+
     record Plan(Region[] regions, int[] ends) {
         static Plan compile(Node[] nodes) {
             int[] contexts = new int[nodes.length], mixins = new int[nodes.length], ends = new int[nodes.length];
@@ -74,6 +129,9 @@ public final class TransformChainCache {
                     if (node.logicalName.equals(MIXIN)) mixins[m++] = i;
                     i++;
                 }
+                if (nodes.length > 1 && i - start == 1 && nodes[start].isTrivialFastForge()) {
+                    continue;
+                }
                 regions[start] = new Region(start, i, Arrays.copyOf(contexts, c), Arrays.copyOf(mixins, m));
             }
             for (int i = nodes.length - 1; i >= 0; i--)
@@ -81,26 +139,44 @@ public final class TransformChainCache {
             return new Plan(regions, ends);
         }
     }
+
     record Pipeline(List<?> source, Object[] instances, Object[] subjects, Node[] nodes, String signature, Plan plan) {
         Pipeline(List<?> source, Object[] instances, Object[] subjects, Node[] nodes, String signature) {
-            this(source,instances,subjects,nodes,signature,Plan.compile(nodes));
+            this(source, instances, subjects, nodes, signature, Plan.compile(nodes));
         }
     }
+
     private static final Map<String, String> nodeStatus = new ConcurrentHashMap<>();
     public static Map<String, String> nodeStatus() { return new TreeMap<>(nodeStatus); }
+
     private record Pending(List<?> source, Object[] instances, CompletableFuture<Pipeline> ready) {}
     private static volatile Pending previous;
     private static final ThreadLocal<Boolean> buildingPipeline = ThreadLocal.withInitial(() -> false);
+
     private static final MethodType INVOKE = MethodType.methodType(byte[].class, Object.class, String.class, String.class, byte[].class);
+    private static final MethodType RULES_MT = MethodType.methodType(TransformSnapshotCache.RuleState[].class, Object.class, String.class);
+
     private static final ClassValue<MethodHandle> INVOKERS = new ClassValue<>() {
         @Override protected MethodHandle computeValue(Class<?> type) {
             try {
                 Class<?> api = Class.forName("net.minecraft.launchwrapper.IClassTransformer", false, type.getClassLoader());
-                return MethodHandles.publicLookup().findVirtual(api, "transform",
+                if (api.isAssignableFrom(type)) {
+                    return MethodHandles.publicLookup().findVirtual(api, "transform",
+                            MethodType.methodType(byte[].class, String.class, String.class, byte[].class)).asType(INVOKE);
+                }
+            } catch (ReflectiveOperationException ignored) {
+                // Fall through to ILegacyClassTransformer.
+            }
+            try {
+                Class<?> legacyApi = Class.forName("org.spongepowered.asm.service.ILegacyClassTransformer", false, type.getClassLoader());
+                return MethodHandles.publicLookup().findVirtual(legacyApi, "transformClassBytes",
                         MethodType.methodType(byte[].class, String.class, String.class, byte[].class)).asType(INVOKE);
-            } catch (ReflectiveOperationException e) { throw new IllegalStateException("Cannot invoke transformer " + type.getName(), e); }
+            } catch (ReflectiveOperationException e) {
+                throw new IllegalStateException("Cannot invoke transformer " + type.getName(), e);
+            }
         }
     };
+
     private static final ClassValue<CompletableFuture<Node>> NODES = new ClassValue<>() {
         @Override protected CompletableFuture<Node> computeValue(Class<?> type) {
             MethodHandle invoke = INVOKERS.get(type);
@@ -113,34 +189,46 @@ public final class TransformChainCache {
                 } catch (ReflectiveOperationException | LinkageError e) { return live(type, invoke, e); }
             }
             String logicalName = subject.getName();
+            if (TurboConfig.isLiveTransformer(type.getName(), logicalName)) {
+                return live(type, invoke, "user liveTransformers");
+            }
             boolean replay = logicalName.endsWith("AccessTransformer") || logicalName.endsWith("DeobfuscationTransformer")
-                    || logicalName.equals("pl.asie.foamfix.coremod.FoamFixTransformer") || logicalName.equals("pl.asie.foamfix.coremod.FoamFixAT");
+                    || logicalName.equals(FOAMFIX) || logicalName.equals(FOAMFIX_AT);
             try {
                 String expected = PURE.get(logicalName);
                 boolean guarded = GUARDED.containsKey(logicalName);
-                if (expected == null && !guarded && !SPECULATIVE) return live(type, invoke, "not audited");
+                if (expected == null && !guarded && !TurboConfig.isSpeculativeTransformsEnabled()) return live(type, invoke, "not audited");
                 if (guarded && !GUARDED.get(logicalName).equals(resourceHash(subject))) return live(type, invoke, "guard mismatch");
                 if (logicalName.equals(FORGE + "ModAccessTransformer") &&
                         !GUARDED.get(FORGE + "AccessTransformer").equals(resourceHash(subject.getSuperclass())))
                     return live(type, invoke, "AT mismatch");
                 var implementation = PersistentTransformCache.classSourceHash(subject);
                 CompletableFuture<String> environment = CompletableFuture.completedFuture("");
-                Method rules = null;
+                MethodHandle rules = null;
                 Context context = null;
                 if (expected != null && expected.equals(resourceHash(subject)) &&
                         (!subject.getSuperclass().getName().equals(FORGE + "FieldRedirectTransformer") ||
                                 resourceHash(subject.getSuperclass()).equals("870b5d635fda6b9ed3b9187fa50f3f3e40aa2e865a9b3e58fd60a48b46cbeda0"))) {
                     environment = PersistentTransformCache.environment(subject);
-                    String ruleMethod = logicalName.endsWith("SideTransformer") ? "ct$sideRuleStates"
-                            : logicalName.endsWith("MarkerTransformer") || subject.getSuperclass().getName().equals(FORGE + "FieldRedirectTransformer")
-                            ? "ct$pureRuleStates" : null;
-                    if (ruleMethod != null) {
-                        rules = ruleMethod(subject, ruleMethod);
-                        if (rules == null) return live(type, invoke, "missing rules");
+                    if (logicalName.endsWith("SideTransformer")) {
+                        var lookup = MethodHandles.lookup();
+                        MethodHandle debug = lookup.unreflectGetter(field(subject, "DEBUG")).asType(MethodType.methodType(boolean.class));
+                        MethodHandle side = lookup.unreflectGetter(field(subject, "SIDE")).asType(MethodType.methodType(String.class));
+                        context = transformer -> (boolean) debug.invokeExact() ? null : String.valueOf((String) side.invokeExact());
+                    } else {
+                        String ruleMethod = logicalName.endsWith("MarkerTransformer")
+                                || subject.getSuperclass().getName().equals(FORGE + "FieldRedirectTransformer")
+                                ? "ct$pureRuleStates" : null;
+                        if (ruleMethod != null) {
+                            rules = ruleMethod(subject, ruleMethod);
+                            if (rules == null) return live(type, invoke, "missing rules");
+                        }
                     }
                     if (logicalName.equals(COLOR)) {
-                        Field debug = field(Class.forName("com.isgk.colorblock.core.ColorBlockCore", false, type.getClassLoader()), "debug");
-                        context = transformer -> debug.getBoolean(null) ? null : "false";
+                        MethodHandle debug = MethodHandles.lookup()
+                                .unreflectGetter(field(Class.forName("com.isgk.colorblock.core.ColorBlockCore", false, type.getClassLoader()), "debug"))
+                                .asType(MethodType.methodType(boolean.class));
+                        context = transformer -> (boolean) debug.invokeExact() ? null : "false";
                     } else if (logicalName.equals(ANGELICA)) {
                         ClassLoader loader = type.getClassLoader();
                         Class<?> core = Class.forName("com.gtnewhorizons.angelica.glsm.redirect.GLSMRedirector", false, loader);
@@ -150,24 +238,52 @@ public final class TransformChainCache {
                             String parserHash = resourceHash(parser);
                             if (parserHash.isEmpty()) return live(type, invoke, "missing parser");
                             environment = environment.thenApply(hash -> hash.isEmpty() ? "" : hash + '/' + parserHash);
-                            Field debug = field(subject, "DEBUG"), spam = field(core, "LOG_SPAM"), assertion = field(core, "ASSERT_MAIN_THREAD"), exclusions = field(subject, "exclusions");
-                            Field dump = field(Class.forName("com.gtnewhorizons.angelica.loading.shared.AngelicaClassDump", true, loader), "DUMP_CLASS");
-                            Method detection = Class.forName("com.gtnewhorizons.angelica.glsm.redirect.RedirectorDebugOptions", false, loader).getMethod("enableDebug");
-                            context = transformer -> debug.getBoolean(null) || spam.getBoolean(null) || dump.getBoolean(null) || (boolean) detection.invoke(null)
-                                    ? null : assertion.getBoolean(null) + "/" + Arrays.toString((String[]) exclusions.get(transformer));
+                            var lookup = MethodHandles.lookup();
+                            MethodHandle debug = lookup.unreflectGetter(field(subject, "DEBUG")).asType(MethodType.methodType(boolean.class));
+                            MethodHandle spam = lookup.unreflectGetter(field(core, "LOG_SPAM")).asType(MethodType.methodType(boolean.class));
+                            MethodHandle assertion = lookup.unreflectGetter(field(core, "ASSERT_MAIN_THREAD")).asType(MethodType.methodType(boolean.class));
+                            MethodHandle exclusions = lookup.unreflectGetter(field(subject, "exclusions")).asType(MethodType.methodType(String[].class, Object.class));
+                            MethodHandle dump = lookup.unreflectGetter(field(Class.forName("com.gtnewhorizons.angelica.loading.shared.AngelicaClassDump", true, loader), "DUMP_CLASS"))
+                                    .asType(MethodType.methodType(boolean.class));
+                            Method detMethod = Class.forName("com.gtnewhorizons.angelica.glsm.redirect.RedirectorDebugOptions", false, loader).getMethod("enableDebug");
+                            detMethod.setAccessible(true);
+                            MethodHandle detection = lookup.unreflect(detMethod).asType(MethodType.methodType(boolean.class));
+                            context = new Context() {
+                                private volatile String[] cachedExcl;
+                                private volatile boolean cachedAssert;
+                                private volatile String cachedValue;
+
+                                @Override
+                                public String read(Object transformer) throws Throwable {
+                                    if ((boolean) debug.invokeExact() || (boolean) spam.invokeExact()
+                                            || (boolean) dump.invokeExact() || (boolean) detection.invokeExact()) {
+                                        return null;
+                                    }
+                                    boolean a = (boolean) assertion.invokeExact();
+                                    String[] excl = (String[]) exclusions.invokeExact(transformer);
+                                    String v = cachedValue;
+                                    if (v != null && excl == cachedExcl && a == cachedAssert) return v;
+                                    v = a + "/" + Arrays.toString(excl);
+                                    cachedExcl = excl;
+                                    cachedAssert = a;
+                                    cachedValue = v;
+                                    return v;
+                                }
+                            };
                         }
                     }
                 } else if (expected != null) return live(type, invoke, "implementation mismatch");
-                if (replay && (logicalName.endsWith("AccessTransformer") || logicalName.equals("pl.asie.foamfix.coremod.FoamFixAT"))) {
+                if (replay && (logicalName.endsWith("AccessTransformer") || logicalName.equals(FOAMFIX_AT))) {
                     rules = ruleMethod(subject, "ct$ruleStates");
                     if (rules == null) return live(type, invoke, "missing AT rules");
                 }
-                Method ruleReader = rules;
+                MethodHandle ruleReader = rules;
                 Context reader = context;
                 Field parent = delegate;
                 return implementation.thenCombine(environment, (digest, env) -> {
                     boolean eligible = digest != null && (expected == null || !env.isEmpty());
-                    nodeStatus.put(type.getName(), "subject=" + logicalName + ", segment=" + !env.isEmpty() + ", stable=" + eligible + ", replay=" + replay);
+                    nodeStatus.put(type.getName(), "subject=" + logicalName + ", segment=" + !env.isEmpty()
+                            + ", stable=" + eligible + ", replay=" + replay);
                     return new Node(invoke, digest, eligible ? env : "", ruleReader, reader, parent, logicalName,
                             eligible, replay, expected != null);
                 });
@@ -179,10 +295,17 @@ public final class TransformChainCache {
 
     private TransformChainCache() {}
 
-    private static Method ruleMethod(Class<?> owner, String name) {
+    private static MethodHandle ruleMethod(Class<?> owner, String name) {
         while (owner != null) {
-            try { Method method = owner.getDeclaredMethod(name, String.class); method.setAccessible(true); return method; }
-            catch (NoSuchMethodException e) { owner = owner.getSuperclass(); }
+            try {
+                Method method = owner.getDeclaredMethod(name, String.class);
+                method.setAccessible(true);
+                return MethodHandles.lookup().unreflect(method).asType(RULES_MT);
+            } catch (NoSuchMethodException e) {
+                owner = owner.getSuperclass();
+            } catch (IllegalAccessException e) {
+                return null;
+            }
         }
         return null;
     }
@@ -205,12 +328,7 @@ public final class TransformChainCache {
 
     private static Pipeline pipeline(List<?> list) {
         Pending old = previous;
-        boolean same = old != null && old.source == list && old.instances.length == list.size();
-        if (same) {
-            int i = 0;
-            for (Object instance : list) if (old.instances[i++] != instance) { same = false; break; }
-        }
-        if (same) return old.ready.getNow(null);
+        if (matchesPending(old, list)) return old.ready.getNow(null);
         // 元数据会加载转换器 helper；其嵌套转换必须先走原链，不能递归构建同一 ClassValue。
         buildingPipeline.set(true);
         try {
@@ -218,16 +336,24 @@ public final class TransformChainCache {
             var metadata = new ArrayList<CompletableFuture<Node>>(instances.length);
             for (Object instance : instances) metadata.add(NODES.get(instance.getClass()));
             var ready = CompletableFuture.allOf(metadata.toArray(CompletableFuture[]::new))
-                    .thenCombine(RuntimeDiskCaches.agentHash(), (ignored, hash) -> hash == null ? null : assemble(list, instances, metadata, hash));
+                    .thenCombine(RuntimeDiskCaches.agentHash(), (ignored, hash) -> hash == null ? null : assemble(list, instances, metadata, hash, "chain-v4"));
             if (RuntimeDiskCaches.chains() != null) previous = new Pending(list, instances, ready);
             return ready.getNow(null);
         } finally { buildingPipeline.remove(); }
     }
 
-    private static Pipeline assemble(List<?> list, Object[] instances, List<CompletableFuture<Node>> metadata, String agent) {
+    private static boolean matchesPending(Pending old, List<?> list) {
+        if (old == null || old.source != list || old.instances.length != list.size()) return false;
+        int i = 0;
+        for (Object instance : list) if (old.instances[i++] != instance) return false;
+        return true;
+    }
+
+    private static Pipeline assemble(List<?> list, Object[] instances, List<CompletableFuture<Node>> metadata, String agent, String prefix) {
         Object[] subjects = new Object[instances.length];
         Node[] nodes = new Node[instances.length];
-        StringBuilder identity = new StringBuilder("chain-v3/").append(Runtime.version()).append('/').append(agent).append('/').append(SPECULATIVE);
+        StringBuilder identity = new StringBuilder(prefix).append('/').append(Runtime.version()).append('/').append(agent)
+                .append('/').append(TurboConfig.isSpeculativeTransformsEnabled());
         for (int i = 0; i < instances.length; i++) {
             nodes[i] = metadata.get(i).getNow(null);
             try { subjects[i] = nodes[i].delegate == null ? instances[i] : nodes[i].delegate.get(instances[i]); }
@@ -274,40 +400,60 @@ public final class TransformChainCache {
                 start = region.end;
                 continue;
             }
-            while (start < region.end) {
-                int end = pipeline.plan.ends[start];
-                if (end == start) {
-                    bytes = invoke(pipeline, start++, name, target, bytes, complete);
-                    live++;
-                    continue;
-                }
-                // 仅首段与区间入口共享同一次快照；后续节点可能原地改写输入。
-                var initial = start == region.start ? complete : null;
-                String key = bytes == null || !cache.isReady() ? null : key(pipeline, start, end, name, target, bytes, initial);
-                byte[] saved = key == null ? null : cache.getShared(key);
-                if (saved != null && saved.length > 0 && saved[0] >= 0 && saved[0] <= 2) {
-                    hits.increment();
-                    cached = true;
-                    skippedNodes.add(end - start);
-                    if (saved[0] == 0) unchangedHits.increment();
-                    else bytes = saved[0] == 2 ? null : Arrays.copyOfRange(saved, 1, saved.length);
-                } else {
-                    byte[] before = key == null ? null : initial == null ? bytes.clone() : initial.original();
-                    if (key != null) misses.increment();
-                    for (int i = start; i < end; i++) bytes = invoke(pipeline, i, name, target, bytes, complete);
-                    live += end - start;
-                    if (key != null) {
-                        cache.putOwned(key, segmentResult(before, bytes));
-                        stores.increment();
-                    }
-                }
-                start = end;
-            }
-            if (complete != null) complete.store(bytes);
+            RunResult r = runRegionFallback(pipeline, cache, region, complete, name, target, bytes);
+            bytes = r.bytes;
+            live += r.live;
+            cached |= r.cached;
+            start = region.end;
         }
         if (live != 0) liveNodes.add(live);
         if (cached) cachedCalls.increment();
         return bytes;
+    }
+
+    private record RunResult(byte[] bytes, int live, boolean cached) {}
+
+    private static RunResult runRegionFallback(Pipeline pipeline, PersistentByteCache cache, Region region,
+                                               CompleteTransformCache.Candidate complete,
+                                               String name, String target, byte[] bytes) throws Throwable {
+        int start = region.start;
+        int live = 0;
+        boolean cached = false;
+        while (start < region.end) {
+            int end = Math.min(pipeline.plan.ends[start], region.end);
+            // Mixin targets bypassed CompleteTransformCache and receive per-launch synthetic handler IDs;
+            // caching pure segments strictly after Mixin never hits across launches and appends ~4 MiB/launch.
+            boolean postMixinVolatile = complete == null && region.mixins.length > 0 && start > region.mixins[0];
+            if (end <= start || postMixinVolatile
+                    || (pipeline.nodes.length > 1 && end - start == 1 && pipeline.nodes[start].isTrivialFastForge())) {
+                bytes = invoke(pipeline, start++, name, target, bytes, complete);
+                live++;
+                continue;
+            }
+            // 仅首段与区间入口共享同一次快照；后续节点可能原地改写输入。
+            var initial = start == region.start ? complete : null;
+            String key = bytes == null || !cache.isReady() ? null : key(pipeline, start, end, name, target, bytes, initial);
+            byte[] saved = key == null ? null : cache.getShared(key);
+            if (saved != null && saved.length > 0 && saved[0] >= 0 && saved[0] <= 2) {
+                hits.increment();
+                cached = true;
+                skippedNodes.add(end - start);
+                if (saved[0] == 0) unchangedHits.increment();
+                else bytes = saved[0] == 2 ? null : Arrays.copyOfRange(saved, 1, saved.length);
+            } else {
+                byte[] before = key == null ? null : initial == null ? bytes.clone() : initial.original();
+                if (key != null) misses.increment();
+                for (int i = start; i < end; i++) bytes = invoke(pipeline, i, name, target, bytes, complete);
+                live += end - start;
+                if (key != null) {
+                    cache.putOwned(key, segmentResult(before, bytes));
+                    stores.increment();
+                }
+            }
+            start = end;
+        }
+        if (complete != null) complete.store(bytes);
+        return new RunResult(bytes, live, cached);
     }
 
     private static byte[] segmentResult(byte[] before, byte[] bytes) {
@@ -321,8 +467,21 @@ public final class TransformChainCache {
 
     private static byte[] invoke(Pipeline pipeline, int index, String name, String target, byte[] bytes,
                                  CompleteTransformCache.Candidate complete) throws Throwable {
-        long before = complete == null ? 0 : complete.before(index, bytes);
-        byte[] result = (byte[]) pipeline.nodes[index].invoke.invokeExact(pipeline.instances[index], name, target, bytes);
+        Node node = pipeline.nodes[index];
+        long before = complete == null ? 0 : complete.before(index, name, target, bytes);
+        boolean traceDeobf = complete != null && node.isFastDeobf() && DeobfRuntimeHelper.canFastReplayDeobf();
+        DeobfRuntimeHelper.DeobfTrace prevTrace = traceDeobf ? DeobfRuntimeHelper.beginDeobfTrace() : null;
+        byte[] result;
+        try {
+            result = (byte[]) node.invoke.invokeExact(pipeline.instances[index], name, target, bytes);
+        } finally {
+            if (traceDeobf) {
+                DeobfRuntimeHelper.DeobfTrace trace = DeobfRuntimeHelper.endDeobfTrace(prevTrace);
+                if (trace != null && trace.internalName != null) {
+                    complete.recordDeobf(trace.merged, trace.internalName, trace.superName, trace.interfaces);
+                }
+            }
+        }
         if (complete != null) complete.after(index, before, result);
         return result;
     }
@@ -335,22 +494,22 @@ public final class TransformChainCache {
         // 完整命中已有修复过 max_stack 的最终输出；此调用只重放状态。
         // 以当前检查点为基准，避免 canSkipDeobf 把它误判为前序改写。
         // 仍执行原转换器及其无映射证明，真正需要映射的类不会跳过。
-        byte[] previousRaw=deobf?DeobfRuntimeHelper.enterTransform(bytes):null;
+        byte[] previousRaw = deobf ? DeobfRuntimeHelper.enterTransform(bytes) : null;
         try {
             byte[] ignored = (byte[]) node.invoke.invokeExact(pipeline.instances[index], name, target, bytes);
         } finally {
-            if(deobf) DeobfRuntimeHelper.exitTransform(previousRaw);
+            if (deobf) DeobfRuntimeHelper.exitTransform(previousRaw);
         }
     }
 
     private static String key(Pipeline pipeline, int start, int end, String name, String target, byte[] bytes,
                               CompleteTransformCache.Candidate initial) {
         try {
-            var data = new ByteArrayOutputStream();
+            var data = new ByteArrayOutputStream(128);
             var out = new DataOutputStream(data);
             PersistentTransformCache.writeString(out, name);
             PersistentTransformCache.writeString(out, target);
-            out.writeUTF(initial == null ? Sha256.of(bytes) : initial.hash());
+            out.writeUTF(initial == null ? FastHash.hex128(bytes) : initial.hash());
             for (int i = start; i < end; i++) {
                 Context context = pipeline.nodes[i].context;
                 if (context != null) {
@@ -358,7 +517,7 @@ public final class TransformChainCache {
                     if (current == null) return null;
                     out.writeInt(i); out.writeUTF(current);
                 }
-                Method method = pipeline.nodes[i].rules;
+                MethodHandle method = pipeline.nodes[i].rules;
                 if (method == null) continue;
                 var rules = pipeline.nodes[i].readRules(pipeline.subjects[i], name, target);
                 if (rules == null) return null; // Side 的 DEBUG 模式需要执行日志。
@@ -367,9 +526,17 @@ public final class TransformChainCache {
                 for (var rule : rules) PersistentTransformCache.writeRule(out, rule, false);
             }
             return pipeline.signature + '/' + start + '-' + end + '/' + Sha256.of(data.toByteArray());
-        } catch (ReflectiveOperationException | IOException e) { return null; }
+        } catch (Throwable e) {
+            if (e instanceof Error err) throw err;
+            return null;
+        }
     }
 
-    public static Stats stats() { return new Stats(hits.sum(), unchangedHits.sum(), misses.sum(), stores.sum(), skippedNodes.sum(), liveNodes.sum(), calls.sum(), cachedCalls.sum()); }
-    public static void release() { previous = null; }
+    public static Stats stats() {
+        return new Stats(hits.sum(), unchangedHits.sum(), misses.sum(), stores.sum(), skippedNodes.sum(), liveNodes.sum(), calls.sum(), cachedCalls.sum());
+    }
+
+    public static void release() {
+        previous = null;
+    }
 }

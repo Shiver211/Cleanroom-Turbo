@@ -15,6 +15,7 @@ import com.shiver.cleanroomturbo.patch.transform.AdditionalTransformPatcher;
 import com.shiver.cleanroomturbo.patch.transform.ConstantPoolAnalysisPatcher;
 import com.shiver.cleanroomturbo.patch.transform.DeobfuscationPatcher;
 import com.shiver.cleanroomturbo.patch.transform.FmlTransformerPatcher;
+import com.shiver.cleanroomturbo.patch.transform.LoliDeobfMapPatcher;
 import com.shiver.cleanroomturbo.patch.transform.SoundTransformerPatcher;
 import com.shiver.cleanroomturbo.patch.transform.TransformChainPatcher;
 
@@ -57,6 +58,7 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
                 new ConstantPoolAnalysisPatcher(),
                 new DeobfuscationPatcher.TransformerPatcher(),
                 new DeobfuscationPatcher.RemapperPatcher(),
+                new LoliDeobfMapPatcher(),
                 new FmlTransformerPatcher.SubscriberPatcher(),
                 new FmlTransformerPatcher.SidePatcher(),
                 new FmlTransformerPatcher.SubscriptionPatcher(),
@@ -75,7 +77,7 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
         Set<String> pending = ConcurrentHashMap.newKeySet(all.length);
         for (int i = 0; i < all.length; i++) {
             entries[i] = Map.entry(all[i].targetInternalName(), all[i]);
-            if (all[i].isEnabled()) {
+            if (all[i].isEnabled() && !all[i].isOptional()) {
                 pending.add(all[i].targetInternalName());
             }
         }

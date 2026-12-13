@@ -25,6 +25,7 @@ dependencies {
     implementation 'org.ow2.asm:asm:9.10.1'
     implementation 'org.ow2.asm:asm-tree:9.10.1'
     implementation 'org.ow2.asm:asm-commons:9.10.1'
+    implementation('com.google.code.gson:gson:2.13.2') { transitive = false }
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.9.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.9.2'
@@ -58,6 +59,7 @@ tasks.shadowJar {
     archiveFileName.set('cleanroom-turbo.jar')
     manifest.attributes(manifestAttributes)
     relocate('org.objectweb.asm', 'com.shiver.cleanroomturbo.shadow.asm')
+    relocate('com.google.gson', 'com.shiver.cleanroomturbo.shadow.gson')
     exclude 'META-INF/maven/**'
     exclude 'module-info.class'
 }

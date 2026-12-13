@@ -22,6 +22,11 @@ public interface ClassPatcher {
 
     boolean isEnabled();
 
+    /** Optional mod-specific patchers do not block transformer detachment when the mod is absent. */
+    default boolean isOptional() {
+        return false;
+    }
+
     /**
      * Transforms {@code basicClass}, or returns {@code null} if unchanged / skipped / fallback.
      */

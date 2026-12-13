@@ -30,7 +30,11 @@ public final class CleanroomTurboAgent {
                 + ", eventbus=" + TurboConfig.isEventBusEnabled()
                 + ", registry=" + TurboConfig.isRegistryEnabled()
                 + ", resources=" + TurboConfig.isResourcesEnabled()
+                + ", speculativeTransforms=" + TurboConfig.isSpeculativeTransformsEnabled()
                 + "]");
+        if (!TurboConfig.getLiveTransformerRules().isEmpty()) {
+            TurboConfig.info("Live transformer exclusions: " + TurboConfig.getLiveTransformerRules());
+        }
     }
 
     private static String getVersion() {

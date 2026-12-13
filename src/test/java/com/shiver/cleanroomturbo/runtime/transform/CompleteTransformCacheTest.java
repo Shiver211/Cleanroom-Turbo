@@ -1,10 +1,17 @@
 package com.shiver.cleanroomturbo.runtime.transform;
 
+import com.shiver.cleanroomturbo.patch.transform.LoliDeobfMapPatcher;
+import com.shiver.cleanroomturbo.runtime.bytecode.DeobfRuntimeHelper;
+import com.shiver.cleanroomturbo.runtime.cache.FastHash;
 import org.junit.jupiter.api.Test;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
 import java.io.*;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CompleteTransformCacheTest {
@@ -88,5 +95,84 @@ class CompleteTransformCacheTest {
         var decoded=CompleteTransformCache.decode(bytes.toByteArray());
         assertNull(decoded.output()); assertNull(decoded.replay().get(0).input());
         assertArrayEquals(new byte[]{1,2,3},decoded.replay().get(1).input());
+    }
+
+    @Test void v3CodecRoundTripsFastHashAndDeobfReplay() throws Exception {
+        byte[] raw = new byte[256];
+        for (int i = 0; i < raw.length; i++) raw[i] = (byte) (i * 31 + 7);
+        long hi = FastHash.hashHi(raw), lo = FastHash.hashLo(raw);
+        byte[] mutated = raw.clone();
+        mutated[123] ^= 1;
+        assertTrue(hi != FastHash.hashHi(mutated) || lo != FastHash.hashLo(mutated));
+
+        var deobf = new CompleteTransformCache.DeobfReplay(true, "a/b/Child", "a/b/Parent", new String[]{"a/b/I1", "a/b/I2"});
+        var entry = new CompleteTransformCache.Entry(null, hi, lo, raw.length, mutated, List.of(), deobf);
+        byte[] encoded = CompleteTransformCache.encode(entry);
+        var decoded = CompleteTransformCache.decode(encoded);
+        assertNull(decoded.rawHash());
+        assertEquals(hi, decoded.rawHashHi());
+        assertEquals(lo, decoded.rawHashLo());
+        assertEquals(raw.length, decoded.rawLength());
+        assertArrayEquals(mutated, decoded.output());
+        assertTrue(decoded.replay().isEmpty());
+        assertNotNull(decoded.deobf());
+        assertTrue(decoded.deobf().merged());
+        assertEquals("a/b/Child", decoded.deobf().internalName());
+        assertEquals("a/b/Parent", decoded.deobf().superName());
+        assertArrayEquals(new String[]{"a/b/I1", "a/b/I2"}, decoded.deobf().interfaces());
+    }
+
+    public static class StubRemapper {
+        final Map<String, Map<String, String>> methodNameMaps = new ConcurrentHashMap<>();
+        final AtomicInteger mergeCalls = new AtomicInteger();
+        public void mergeSuperMaps(String name, String superName, String[] interfaces) {
+            mergeCalls.incrementAndGet();
+            methodNameMaps.put(name, Map.of());
+        }
+    }
+
+    @Test void fastDeobfReplayRestoresHeaderAndSkipsAlreadyMergedTypes() throws Throwable {
+        StubRemapper stub = new StubRemapper();
+        DeobfRuntimeHelper.onSetup(stub, Map.of("obf/A", "named/A"), Map.of(), Map.of(),
+                stub.methodNameMaps, new ConcurrentHashMap<>());
+        try {
+            assertTrue(DeobfRuntimeHelper.canFastReplayDeobf());
+            DeobfRuntimeHelper.replayCachedDeobf(false, "mod/Plain", "java/lang/Object", new String[]{"mod/Api"});
+            assertEquals(0, stub.mergeCalls.get());
+            var hdr = DeobfRuntimeHelper.getCachedSuperHeader("mod/Plain");
+            assertNotNull(hdr);
+            assertEquals("java/lang/Object", hdr.superName);
+            assertArrayEquals(new String[]{"mod/Api"}, hdr.interfaces);
+
+            DeobfRuntimeHelper.replayCachedDeobf(true, "mod/Sub", "net/minecraft/Block", new String[0]);
+            assertEquals(1, stub.mergeCalls.get());
+            DeobfRuntimeHelper.replayCachedDeobf(true, "mod/Sub", "net/minecraft/Block", new String[0]);
+            assertEquals(1, stub.mergeCalls.get());
+        } finally {
+            DeobfRuntimeHelper.onSetup(null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+        }
+    }
+
+    @Test void loliDeobfMapPatcherPreservesIncomingMapInstance() throws Exception {
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
+        cw.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, LoliDeobfMapPatcher.TARGET, null, "java/lang/Object", null);
+        var mv = cw.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "of", "(Ljava/util/Map;Z)Ljava/util/Map;", null, null);
+        mv.visitCode();
+        mv.visitTypeInsn(Opcodes.NEW, "java/util/HashMap");
+        mv.visitInsn(Opcodes.DUP);
+        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/util/HashMap", "<init>", "()V", false);
+        mv.visitInsn(Opcodes.ARETURN);
+        mv.visitMaxs(2, 2);
+        mv.visitEnd();
+        cw.visitEnd();
+
+        byte[] patched = new LoliDeobfMapPatcher().patch(getClass().getClassLoader(), cw.toByteArray());
+        assertNotNull(patched);
+        Class<?> cls = new ClassLoader(getClass().getClassLoader()) {
+            Class<?> define() { return defineClass(LoliDeobfMapPatcher.TARGET.replace('/', '.'), patched, 0, patched.length); }
+        }.define();
+        Map<String, Object> original = new ConcurrentHashMap<>();
+        Object returned = cls.getMethod("of", Map.class, boolean.class).invoke(null, original, true);
+        assertSame(original, returned);
     }
 }
