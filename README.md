@@ -58,9 +58,6 @@ Cross-launch caches are enabled by default. Their files live in `cache/cleanroom
 -Dcleanroomturbo.transformDiskCache=false
 -Dcleanroomturbo.discoveryCache=false
 
-# Actinium analysis is automatic for the audited bundled JAR; force or disable it separately.
--Dcleanroomturbo.classAnalysisCache=true
-
 # MiB limits: hot heap data / compacted disk file size.
 -Dcleanroomturbo.classBytesPreload=true
 -Dcleanroomturbo.rawPreloadMiB=512
@@ -130,9 +127,6 @@ Forge 进入 `AVAILABLE` 状态 5 秒后，Agent 会在后台将待写入的数�
 -Dcleanroomturbo.classBytesDiskCache=false
 -Dcleanroomturbo.transformDiskCache=false
 -Dcleanroomturbo.discoveryCache=false
-
-# 内置 Actinium 默认自动启用分析缓存，也可显式指定 true 或 false
--Dcleanroomturbo.classAnalysisCache=true
 
 # 预加载开关和容量默认值，单位为 MiB；磁盘容量指压缩整理后的文件大小
 -Dcleanroomturbo.classBytesPreload=true

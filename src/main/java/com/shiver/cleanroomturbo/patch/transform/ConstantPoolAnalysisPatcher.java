@@ -13,11 +13,10 @@ public final class ConstantPoolAnalysisPatcher implements ClassPatcher, Opcodes 
     private static final String SHA = "5bef8e212a18254bc9dafe9c13bdbdd4ad5e8cb2371ed9cca933b08d9c6b3fa7";
     private static final String CACHE = "com/shiver/cleanroomturbo/runtime/transform/PersistentBooleanCache";
     @Override public String targetInternalName() { return TARGET; }
+    @Override public boolean isOptional() { return true; }
     @Override public boolean isEnabled() {
-        // 没有对应模组时不加入待处理目标，保持 javaagent 完成后自动卸载的行为。
-        boolean present = java.nio.file.Files.isRegularFile(java.nio.file.Path.of("mods/Actinium-beta-0.1.1-9d3e046a.jar"));
         return TurboConfig.isTransformCacheEnabled()
-                && Boolean.parseBoolean(System.getProperty("cleanroomturbo.classAnalysisCache", Boolean.toString(present)));
+                && Boolean.parseBoolean(System.getProperty("cleanroomturbo.classAnalysisCache", "true"));
     }
 
     @Override public byte[] patch(ClassLoader loader, byte[] input) {
