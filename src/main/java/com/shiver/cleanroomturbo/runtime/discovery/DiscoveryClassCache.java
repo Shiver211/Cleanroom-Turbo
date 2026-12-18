@@ -1,18 +1,26 @@
 package com.shiver.cleanroomturbo.runtime.discovery;
 
+import static com.shiver.cleanroomturbo.runtime.discovery.ModDiscoveryRuntimeHelper.ParsedEntry;
+
 import com.shiver.cleanroomturbo.runtime.cache.ArchiveFingerprints;
 import com.shiver.cleanroomturbo.runtime.cache.PersistentByteCache;
 import com.shiver.cleanroomturbo.runtime.cache.Sha256;
-
-import org.objectweb.asm.*;
-
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-
-import static com.shiver.cleanroomturbo.runtime.discovery.ModDiscoveryRuntimeHelper.ParsedEntry;
+import org.objectweb.asm.AnnotationVisitor;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.FieldVisitor;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 /** The game loader still constructs and validates every parser, including nested annotations. */
 public final class DiscoveryClassCache {
@@ -33,8 +41,12 @@ public final class DiscoveryClassCache {
         Class<?> parser = reader.parser().getDeclaringClass();
         for (var entry : AUDITED.entrySet()) {
             try (var in = parser.getResourceAsStream(entry.getKey() + ".class")) {
-                if (in == null || !entry.getValue().equals(Sha256.of(in))) return false;
-            } catch (IOException | RuntimeException e) { return false; }
+                if (in == null || !entry.getValue().equals(Sha256.of(in))) {
+                    return false;
+                }
+            } catch (IOException | RuntimeException e) {
+                return false;
+            }
         }
         return true;
     }
@@ -44,22 +56,28 @@ public final class DiscoveryClassCache {
 
     void add(String name, byte[] input, int length) throws IOException {
         var visitor = new DiscoveryVisitor();
-        new ClassReader(input, 0, length).accept(visitor, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+        new ClassReader(input, 0, length)
+                .accept(visitor, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
         byte[] header = visitor.writer.toByteArray();
         out.writeUTF(name);
         out.writeInt(header.length);
         out.write(header);
     }
 
-    byte[] finish() { return bytes.toByteArray(); }
+    byte[] finish() {
+        return bytes.toByteArray();
+    }
 
-    static List<ParsedEntry> restore(byte[] bytes, ForgeDiscoveryReader reader) throws IOException, ReflectiveOperationException {
+    static List<ParsedEntry> restore(byte[] bytes, ForgeDiscoveryReader reader)
+            throws IOException, ReflectiveOperationException {
         var entries = new ArrayList<ParsedEntry>();
         var in = new DataInputStream(new ByteArrayInputStream(bytes));
         while (in.available() > 0) {
             String name = in.readUTF();
             int length = in.readInt();
-            if (length < 16 || length > in.available()) throw new IOException("Invalid discovery class length");
+            if (length < 16 || length > in.available()) {
+                throw new IOException("Invalid discovery class length");
+            }
             var input = new ByteArrayInputStream(bytes, bytes.length - in.available(), length);
             entries.add(new ParsedEntry(name, reader.parse(input)));
             in.skipNBytes(length);
@@ -70,29 +88,42 @@ public final class DiscoveryClassCache {
     // These are parser inputs only. Never define them or pass them to a transformer.
     private static final class DiscoveryVisitor extends ClassVisitor {
         final ClassWriter writer = new ClassWriter(0);
-        DiscoveryVisitor() { super(Opcodes.ASM9); }
 
-        @Override public void visit(int version, int access, String name, String signature, String parent, String[] interfaces) {
+        DiscoveryVisitor() {
+            super(Opcodes.ASM9);
+        }
+
+        @Override
+        public void visit(int version, int access, String name, String signature, String parent, String[] interfaces) {
             writer.visit(version, access, name, null, parent, interfaces);
         }
 
-        @Override public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+        @Override
+        public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
             return writer.visitAnnotation(descriptor, visible);
         }
 
-        @Override public FieldVisitor visitField(int access, String name, String desc, String signature, Object value) {
+        @Override
+        public FieldVisitor visitField(int access, String name, String desc, String signature, Object value) {
             return new FieldVisitor(api) {
-                @Override public AnnotationVisitor visitAnnotation(String type, boolean visible) {
-                    if (fv == null) fv = writer.visitField(access, name, desc, null, null);
+                @Override
+                public AnnotationVisitor visitAnnotation(String type, boolean visible) {
+                    if (fv == null) {
+                        fv = writer.visitField(access, name, desc, null, null);
+                    }
                     return fv.visitAnnotation(type, visible);
                 }
             };
         }
 
-        @Override public MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
+        @Override
+        public MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
             return new MethodVisitor(api) {
-                @Override public AnnotationVisitor visitAnnotation(String type, boolean visible) {
-                    if (mv == null) mv = writer.visitMethod(access, name, desc, null, null);
+                @Override
+                public AnnotationVisitor visitAnnotation(String type, boolean visible) {
+                    if (mv == null) {
+                        mv = writer.visitMethod(access, name, desc, null, null);
+                    }
                     return mv.visitAnnotation(type, visible);
                 }
             };

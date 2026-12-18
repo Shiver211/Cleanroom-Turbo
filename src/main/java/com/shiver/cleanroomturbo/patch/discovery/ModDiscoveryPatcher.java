@@ -2,7 +2,7 @@ package com.shiver.cleanroomturbo.patch.discovery;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
-
+import java.util.List;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
@@ -33,8 +33,7 @@ public final class ModDiscoveryPatcher implements Opcodes {
     private static final String EARLY_SCANNED = HELPER + "$EarlyScannedJar";
     private static final String DISCOVERED_MOD = "com/cleanroommc/discovery/DiscoveredMod";
 
-    private ModDiscoveryPatcher() {
-    }
+    private ModDiscoveryPatcher() {}
 
     public static final class CleanroomDiscovererPatcher implements ClassPatcher {
         @Override
@@ -54,16 +53,19 @@ public final class ModDiscoveryPatcher implements Opcodes {
             boolean patchedDiscover = false;
             boolean patchedScan = false;
 
-            for (MethodNode mn : java.util.List.copyOf(cn.methods)) {
+            for (MethodNode mn : List.copyOf(cn.methods)) {
                 if ("exploreModCandidates".equals(mn.name)
                         && "(Ljava/util/List;Ljava/util/List;)Ljava/util/List;".equals(mn.desc)) {
                     InsnList pre = new InsnList();
                     pre.add(new VarInsnNode(ALOAD, 1));
                     pre.add(new VarInsnNode(ALOAD, 0));
-                    pre.add(new FieldInsnNode(GETFIELD, TARGET_DISCOVERER, "asmDataTable",
+                    pre.add(new FieldInsnNode(
+                            GETFIELD,
+                            TARGET_DISCOVERER,
+                            "asmDataTable",
                             "Lnet/minecraftforge/fml/common/discovery/ASMDataTable;"));
-                    pre.add(new MethodInsnNode(INVOKESTATIC, HELPER, "preScanCandidates",
-                            "(Ljava/util/List;Ljava/lang/Object;)V", false));
+                    pre.add(new MethodInsnNode(
+                            INVOKESTATIC, HELPER, "preScanCandidates", "(Ljava/util/List;Ljava/lang/Object;)V", false));
                     mn.instructions.insert(pre);
 
                     for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
@@ -85,8 +87,8 @@ public final class ModDiscoveryPatcher implements Opcodes {
             if (!patchedExplore && !(patchedDiscover && patchedScan)) {
                 return null;
             }
-            TurboConfig.debugLog("Patched " + TARGET_DISCOVERER
-                    + " (explore=" + patchedExplore + ", earlyDiscover=" + (patchedDiscover && patchedScan) + ")");
+            TurboConfig.debugLog("Patched " + TARGET_DISCOVERER + " (explore=" + patchedExplore + ", earlyDiscover="
+                    + (patchedDiscover && patchedScan) + ")");
             return ClassPatcher.writeFrames(loader, cn);
         }
 
@@ -111,26 +113,40 @@ public final class ModDiscoveryPatcher implements Opcodes {
             }
 
             InsnList pre = new InsnList();
-            pre.add(new MethodInsnNode(INVOKESTATIC,
+            pre.add(new MethodInsnNode(
+                    INVOKESTATIC,
                     "net/minecraftforge/fml/relauncher/libraries/LibraryManager",
-                    "getCandidates", "()Ljava/util/List;", false));
-            pre.add(new FieldInsnNode(GETSTATIC,
-                    "net/minecraft/launchwrapper/Launch", "classLoader",
+                    "getCandidates",
+                    "()Ljava/util/List;",
+                    false));
+            pre.add(new FieldInsnNode(
+                    GETSTATIC,
+                    "net/minecraft/launchwrapper/Launch",
+                    "classLoader",
                     "Lnet/minecraft/launchwrapper/LaunchClassLoader;"));
-            pre.add(new MethodInsnNode(INVOKEVIRTUAL,
+            pre.add(new MethodInsnNode(
+                    INVOKEVIRTUAL,
                     "net/minecraft/launchwrapper/LaunchClassLoader",
-                    "getURLs", "()[Ljava/net/URL;", false));
-            pre.add(new FieldInsnNode(GETSTATIC,
+                    "getURLs",
+                    "()[Ljava/net/URL;",
+                    false));
+            pre.add(new FieldInsnNode(
+                    GETSTATIC,
                     "net/minecraftforge/fml/relauncher/libraries/LibraryManager",
-                    "DISABLE_EXTERNAL_MANIFEST", "Z"));
-            pre.add(new FieldInsnNode(GETSTATIC,
-                    "net/minecraftforge/fml/common/ModContainerFactory",
-                    "modTypes", "Ljava/util/Map;"));
+                    "DISABLE_EXTERNAL_MANIFEST",
+                    "Z"));
+            pre.add(new FieldInsnNode(
+                    GETSTATIC, "net/minecraftforge/fml/common/ModContainerFactory", "modTypes", "Ljava/util/Map;"));
             pre.add(new VarInsnNode(ALOAD, 0));
             pre.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/Object", "getClass", "()Ljava/lang/Class;", false));
-            pre.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/Class", "getClassLoader", "()Ljava/lang/ClassLoader;", false));
-            pre.add(new MethodInsnNode(INVOKESTATIC, HELPER, "preScanEarlyDiscovery",
-                    "(Ljava/util/List;[Ljava/net/URL;ZLjava/util/Map;Ljava/lang/ClassLoader;)V", false));
+            pre.add(new MethodInsnNode(
+                    INVOKEVIRTUAL, "java/lang/Class", "getClassLoader", "()Ljava/lang/ClassLoader;", false));
+            pre.add(new MethodInsnNode(
+                    INVOKESTATIC,
+                    HELPER,
+                    "preScanEarlyDiscovery",
+                    "(Ljava/util/List;[Ljava/net/URL;ZLjava/util/Map;Ljava/lang/ClassLoader;)V",
+                    false));
             mn.instructions.insertBefore(getCandidatesCall, pre);
 
             for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
@@ -172,16 +188,20 @@ public final class ModDiscoveryPatcher implements Opcodes {
             InsnList check = new InsnList();
             LabelNode miss = new LabelNode();
             check.add(new VarInsnNode(ALOAD, 2)); // absFile
-            check.add(new MethodInsnNode(INVOKESTATIC, HELPER, "takeEarlyScanned",
-                    "(Ljava/io/File;)L" + EARLY_SCANNED + ";", false));
+            check.add(new MethodInsnNode(
+                    INVOKESTATIC, HELPER, "takeEarlyScanned", "(Ljava/io/File;)L" + EARLY_SCANNED + ";", false));
             check.add(new InsnNode(DUP));
             check.add(new JumpInsnNode(IFNULL, miss));
             check.add(new VarInsnNode(ALOAD, 0)); // this
-            check.add(new InsnNode(SWAP));        // [this, pre]
+            check.add(new InsnNode(SWAP)); // [this, pre]
             check.add(new VarInsnNode(ALOAD, 2)); // [this, pre, absFile]
-            check.add(new InsnNode(SWAP));        // [this, absFile, pre]
-            check.add(new MethodInsnNode(INVOKESPECIAL, TARGET_DISCOVERER, "ct$applyEarlyScanned",
-                    "(Ljava/io/File;L" + EARLY_SCANNED + ";)V", false));
+            check.add(new InsnNode(SWAP)); // [this, absFile, pre]
+            check.add(new MethodInsnNode(
+                    INVOKESPECIAL,
+                    TARGET_DISCOVERER,
+                    "ct$applyEarlyScanned",
+                    "(Ljava/io/File;L" + EARLY_SCANNED + ";)V",
+                    false));
             check.add(new InsnNode(RETURN));
             check.add(miss);
             check.add(new InsnNode(POP));
@@ -196,8 +216,8 @@ public final class ModDiscoveryPatcher implements Opcodes {
                     return;
                 }
             }
-            MethodVisitor mv = cn.visitMethod(ACC_PRIVATE, "ct$applyEarlyScanned",
-                    "(Ljava/io/File;L" + EARLY_SCANNED + ";)V", null, null);
+            MethodVisitor mv = cn.visitMethod(
+                    ACC_PRIVATE, "ct$applyEarlyScanned", "(Ljava/io/File;L" + EARLY_SCANNED + ";)V", null, null);
             mv.visitCode();
 
             // for (String modId : pre.modIds) { if (this.recordMod(modId, absFile)) return; }
@@ -220,8 +240,8 @@ public final class ModDiscoveryPatcher implements Opcodes {
             mv.visitVarInsn(ALOAD, 0);
             mv.visitVarInsn(ALOAD, 4);
             mv.visitVarInsn(ALOAD, 1);
-            mv.visitMethodInsn(INVOKESPECIAL, TARGET_DISCOVERER, "recordMod",
-                    "(Ljava/lang/String;Ljava/io/File;)Z", false);
+            mv.visitMethodInsn(
+                    INVOKESPECIAL, TARGET_DISCOVERER, "recordMod", "(Ljava/lang/String;Ljava/io/File;)Z", false);
             mv.visitJumpInsn(IFEQ, loop);
             mv.visitInsn(RETURN);
 
@@ -247,7 +267,10 @@ public final class ModDiscoveryPatcher implements Opcodes {
             mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "corePlugin", "Ljava/lang/String;");
             mv.visitVarInsn(ALOAD, 2);
             mv.visitFieldInsn(GETFIELD, EARLY_SCANNED, "tweakClass", "Ljava/lang/String;");
-            mv.visitMethodInsn(INVOKESPECIAL, DISCOVERED_MOD, "<init>",
+            mv.visitMethodInsn(
+                    INVOKESPECIAL,
+                    DISCOVERED_MOD,
+                    "<init>",
                     "(Ljava/io/File;Ljava/util/jar/Attributes;Ljava/util/List;Ljava/lang/String;ZZZLjava/lang/String;Ljava/lang/String;)V",
                     false);
             mv.visitVarInsn(ASTORE, 4);
@@ -257,8 +280,12 @@ public final class ModDiscoveryPatcher implements Opcodes {
             mv.visitFieldInsn(GETFIELD, TARGET_DISCOVERER, "discoveredFiles", "Ljava/util/Map;");
             mv.visitVarInsn(ALOAD, 1);
             mv.visitVarInsn(ALOAD, 4);
-            mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Map", "put",
-                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", true);
+            mv.visitMethodInsn(
+                    INVOKEINTERFACE,
+                    "java/util/Map",
+                    "put",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                    true);
             mv.visitInsn(POP);
 
             // if (!this.hasForgeMods && "FML".equals(dm.modType())) this.hasForgeMods = true;
@@ -299,9 +326,10 @@ public final class ModDiscoveryPatcher implements Opcodes {
             boolean patchedDiscover = false;
             boolean patchedRegex = false;
 
-            for (MethodNode mn : java.util.List.copyOf(cn.methods)) {
+            for (MethodNode mn : List.copyOf(cn.methods)) {
                 if ("discover".equals(mn.name)
-                        && "(Lnet/minecraftforge/fml/common/discovery/ModCandidate;Lnet/minecraftforge/fml/common/discovery/ASMDataTable;)Ljava/util/List;".equals(mn.desc)) {
+                        && "(Lnet/minecraftforge/fml/common/discovery/ModCandidate;Lnet/minecraftforge/fml/common/discovery/ASMDataTable;)Ljava/util/List;"
+                                .equals(mn.desc)) {
                     patchedDiscover = patchDiscover(cn, mn);
                 } else if ("findClassesASM".equals(mn.name)) {
                     patchedRegex = patchClassFileRegex(mn);
@@ -326,18 +354,26 @@ public final class ModDiscoveryPatcher implements Opcodes {
                     InsnList check = new InsnList();
                     LabelNode fallback = new LabelNode();
                     check.add(new VarInsnNode(ALOAD, 1));
-                    check.add(new MethodInsnNode(INVOKEVIRTUAL, "net/minecraftforge/fml/common/discovery/ModCandidate",
-                            "getModContainer", "()Ljava/io/File;", false));
-                    check.add(new MethodInsnNode(INVOKESTATIC, HELPER, "takePreScanned",
-                            "(Ljava/io/File;)L" + PRE_SCANNED + ";", false));
+                    check.add(new MethodInsnNode(
+                            INVOKEVIRTUAL,
+                            "net/minecraftforge/fml/common/discovery/ModCandidate",
+                            "getModContainer",
+                            "()Ljava/io/File;",
+                            false));
+                    check.add(new MethodInsnNode(
+                            INVOKESTATIC, HELPER, "takePreScanned", "(Ljava/io/File;)L" + PRE_SCANNED + ";", false));
                     check.add(new InsnNode(DUP));
                     check.add(new JumpInsnNode(IFNULL, fallback));
 
                     check.add(new VarInsnNode(ALOAD, 1)); // candidate
                     check.add(new VarInsnNode(ALOAD, 2)); // table
                     check.add(new VarInsnNode(ALOAD, 3)); // foundMods
-                    check.add(new MethodInsnNode(INVOKESTATIC, TARGET_JAR_DISCOVERER, "ct$consumePreScanned",
-                            "(L" + PRE_SCANNED + ";Lnet/minecraftforge/fml/common/discovery/ModCandidate;Lnet/minecraftforge/fml/common/discovery/ASMDataTable;Ljava/util/List;)V",
+                    check.add(new MethodInsnNode(
+                            INVOKESTATIC,
+                            TARGET_JAR_DISCOVERER,
+                            "ct$consumePreScanned",
+                            "(L" + PRE_SCANNED
+                                    + ";Lnet/minecraftforge/fml/common/discovery/ModCandidate;Lnet/minecraftforge/fml/common/discovery/ASMDataTable;Ljava/util/List;)V",
                             false));
                     check.add(new VarInsnNode(ALOAD, 3));
                     check.add(new InsnNode(ARETURN));
@@ -357,9 +393,13 @@ public final class ModDiscoveryPatcher implements Opcodes {
                     return;
                 }
             }
-            MethodVisitor mv = cn.visitMethod(ACC_PRIVATE | ACC_STATIC, "ct$consumePreScanned",
-                    "(L" + PRE_SCANNED + ";Lnet/minecraftforge/fml/common/discovery/ModCandidate;Lnet/minecraftforge/fml/common/discovery/ASMDataTable;Ljava/util/List;)V",
-                    null, null);
+            MethodVisitor mv = cn.visitMethod(
+                    ACC_PRIVATE | ACC_STATIC,
+                    "ct$consumePreScanned",
+                    "(L" + PRE_SCANNED
+                            + ";Lnet/minecraftforge/fml/common/discovery/ModCandidate;Lnet/minecraftforge/fml/common/discovery/ASMDataTable;Ljava/util/List;)V",
+                    null,
+                    null);
             mv.visitCode();
 
             mv.visitVarInsn(ALOAD, 0);
@@ -395,36 +435,62 @@ public final class ModDiscoveryPatcher implements Opcodes {
             // candidate.addClassEntry(entryName);
             mv.visitVarInsn(ALOAD, 1);
             mv.visitVarInsn(ALOAD, 7);
-            mv.visitMethodInsn(INVOKEVIRTUAL, "net/minecraftforge/fml/common/discovery/ModCandidate",
-                    "addClassEntry", "(Ljava/lang/String;)V", false);
+            mv.visitMethodInsn(
+                    INVOKEVIRTUAL,
+                    "net/minecraftforge/fml/common/discovery/ModCandidate",
+                    "addClassEntry",
+                    "(Ljava/lang/String;)V",
+                    false);
 
             // parser.sendToTable(table, candidate);
             mv.visitVarInsn(ALOAD, 8);
             mv.visitVarInsn(ALOAD, 2);
             mv.visitVarInsn(ALOAD, 1);
-            mv.visitMethodInsn(INVOKEVIRTUAL, "net/minecraftforge/fml/common/discovery/asm/ASMModParser",
-                    "sendToTable", "(Lnet/minecraftforge/fml/common/discovery/ASMDataTable;Lnet/minecraftforge/fml/common/discovery/ModCandidate;)V", false);
+            mv.visitMethodInsn(
+                    INVOKEVIRTUAL,
+                    "net/minecraftforge/fml/common/discovery/asm/ASMModParser",
+                    "sendToTable",
+                    "(Lnet/minecraftforge/fml/common/discovery/ASMDataTable;Lnet/minecraftforge/fml/common/discovery/ModCandidate;)V",
+                    false);
 
-            // ModContainer container = ModContainerFactory.instance().build(parser, candidate.getModContainer(), candidate);
-            mv.visitMethodInsn(INVOKESTATIC, "net/minecraftforge/fml/common/ModContainerFactory",
-                    "instance", "()Lnet/minecraftforge/fml/common/ModContainerFactory;", false);
+            // ModContainer container = ModContainerFactory.instance().build(parser, candidate.getModContainer(),
+            // candidate);
+            mv.visitMethodInsn(
+                    INVOKESTATIC,
+                    "net/minecraftforge/fml/common/ModContainerFactory",
+                    "instance",
+                    "()Lnet/minecraftforge/fml/common/ModContainerFactory;",
+                    false);
             mv.visitVarInsn(ALOAD, 8);
             mv.visitVarInsn(ALOAD, 1);
-            mv.visitMethodInsn(INVOKEVIRTUAL, "net/minecraftforge/fml/common/discovery/ModCandidate",
-                    "getModContainer", "()Ljava/io/File;", false);
+            mv.visitMethodInsn(
+                    INVOKEVIRTUAL,
+                    "net/minecraftforge/fml/common/discovery/ModCandidate",
+                    "getModContainer",
+                    "()Ljava/io/File;",
+                    false);
             mv.visitVarInsn(ALOAD, 1);
-            mv.visitMethodInsn(INVOKEVIRTUAL, "net/minecraftforge/fml/common/ModContainerFactory",
-                    "build", "(Lnet/minecraftforge/fml/common/discovery/asm/ASMModParser;Ljava/io/File;Lnet/minecraftforge/fml/common/discovery/ModCandidate;)Lnet/minecraftforge/fml/common/ModContainer;", false);
+            mv.visitMethodInsn(
+                    INVOKEVIRTUAL,
+                    "net/minecraftforge/fml/common/ModContainerFactory",
+                    "build",
+                    "(Lnet/minecraftforge/fml/common/discovery/asm/ASMModParser;Ljava/io/File;Lnet/minecraftforge/fml/common/discovery/ModCandidate;)Lnet/minecraftforge/fml/common/ModContainer;",
+                    false);
             mv.visitVarInsn(ASTORE, 9);
 
             mv.visitVarInsn(ALOAD, 9);
             mv.visitJumpInsn(IFNULL, loop);
 
-            // table.addContainer(container); foundMods.add(container); container.bindMetadata(mc); container.setClassVersion(parser.getClassVersion());
+            // table.addContainer(container); foundMods.add(container); container.bindMetadata(mc);
+            // container.setClassVersion(parser.getClassVersion());
             mv.visitVarInsn(ALOAD, 2);
             mv.visitVarInsn(ALOAD, 9);
-            mv.visitMethodInsn(INVOKEVIRTUAL, "net/minecraftforge/fml/common/discovery/ASMDataTable",
-                    "addContainer", "(Lnet/minecraftforge/fml/common/ModContainer;)V", false);
+            mv.visitMethodInsn(
+                    INVOKEVIRTUAL,
+                    "net/minecraftforge/fml/common/discovery/ASMDataTable",
+                    "addContainer",
+                    "(Lnet/minecraftforge/fml/common/ModContainer;)V",
+                    false);
 
             mv.visitVarInsn(ALOAD, 3);
             mv.visitVarInsn(ALOAD, 9);
@@ -433,15 +499,23 @@ public final class ModDiscoveryPatcher implements Opcodes {
 
             mv.visitVarInsn(ALOAD, 9);
             mv.visitVarInsn(ALOAD, 4);
-            mv.visitMethodInsn(INVOKEINTERFACE, "net/minecraftforge/fml/common/ModContainer",
-                    "bindMetadata", "(Lnet/minecraftforge/fml/common/MetadataCollection;)V", true);
+            mv.visitMethodInsn(
+                    INVOKEINTERFACE,
+                    "net/minecraftforge/fml/common/ModContainer",
+                    "bindMetadata",
+                    "(Lnet/minecraftforge/fml/common/MetadataCollection;)V",
+                    true);
 
             mv.visitVarInsn(ALOAD, 9);
             mv.visitVarInsn(ALOAD, 8);
-            mv.visitMethodInsn(INVOKEVIRTUAL, "net/minecraftforge/fml/common/discovery/asm/ASMModParser",
-                    "getClassVersion", "()I", false);
-            mv.visitMethodInsn(INVOKEINTERFACE, "net/minecraftforge/fml/common/ModContainer",
-                    "setClassVersion", "(I)V", true);
+            mv.visitMethodInsn(
+                    INVOKEVIRTUAL,
+                    "net/minecraftforge/fml/common/discovery/asm/ASMModParser",
+                    "getClassVersion",
+                    "()I",
+                    false);
+            mv.visitMethodInsn(
+                    INVOKEINTERFACE, "net/minecraftforge/fml/common/ModContainer", "setClassVersion", "(I)V", true);
 
             mv.visitJumpInsn(GOTO, loop);
 
@@ -452,7 +526,8 @@ public final class ModDiscoveryPatcher implements Opcodes {
         }
 
         private static boolean patchClassFileRegex(MethodNode mn) {
-            // Replace `GETSTATIC classFile; <entryName>; INVOKEVIRTUAL Pattern.matcher; ASTORE 8; ALOAD 8; INVOKEVIRTUAL Matcher.matches`
+            // Replace `GETSTATIC classFile; <entryName>; INVOKEVIRTUAL Pattern.matcher; ASTORE 8; ALOAD 8;
+            // INVOKEVIRTUAL Matcher.matches`
             // with `<entryName>; INVOKESTATIC HELPER.isClassFileEntry(String)Z`
             for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
                 if (insn instanceof FieldInsnNode fin
@@ -482,7 +557,8 @@ public final class ModDiscoveryPatcher implements Opcodes {
                             }
                         }
                         if (matcherCall != null) {
-                            // Remove GETSTATIC classFile, remove Pattern.matcher .. Matcher.matches, replace with isClassFileEntry!
+                            // Remove GETSTATIC classFile, remove Pattern.matcher .. Matcher.matches, replace with
+                            // isClassFileEntry!
                             AbstractInsnNode afterMatches = matchesCall.getNext();
                             AbstractInsnNode del = matcherCall;
                             while (del != null && del != afterMatches) {
@@ -491,8 +567,10 @@ public final class ModDiscoveryPatcher implements Opcodes {
                                 del = next;
                             }
                             mn.instructions.remove(fin);
-                            mn.instructions.insertBefore(afterMatches, new MethodInsnNode(INVOKESTATIC, HELPER,
-                                    "isClassFileEntry", "(Ljava/lang/String;)Z", false));
+                            mn.instructions.insertBefore(
+                                    afterMatches,
+                                    new MethodInsnNode(
+                                            INVOKESTATIC, HELPER, "isClassFileEntry", "(Ljava/lang/String;)Z", false));
                             return true;
                         }
                     }

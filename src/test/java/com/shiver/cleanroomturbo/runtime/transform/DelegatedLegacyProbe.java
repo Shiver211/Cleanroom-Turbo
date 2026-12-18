@@ -1,10 +1,6 @@
 package com.shiver.cleanroomturbo.runtime.transform;
 
 import com.shiver.cleanroomturbo.runtime.cache.RuntimeDiskCaches;
-import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Opcodes;
-
 import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -14,6 +10,9 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
 
 /**
  * Isolated JVM probe running with -javaagent:cleanroom-turbo.jar to verify that user-configured
@@ -45,25 +44,35 @@ public final class DelegatedLegacyProbe implements Opcodes {
         String phase = args[0];
         Path work = Path.of(args[1]);
         Path jar = work.resolve("live-exclusion-fixtures.jar");
-        if (!Files.exists(jar)) writeFixtureJar(jar);
+        if (!Files.exists(jar)) {
+            writeFixtureJar(jar);
+        }
 
         RuntimeDiskCaches.chains().awaitReady();
         RuntimeDiskCaches.complete().awaitReady();
 
-        try (URLClassLoader loader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, DelegatedLegacyProbe.class.getClassLoader())) {
+        try (URLClassLoader loader =
+                new URLClassLoader(new URL[] {jar.toUri().toURL()}, DelegatedLegacyProbe.class.getClassLoader())) {
             Hooks.reset();
-            Object observer = loader.loadClass("fixture.ObserverTransformer").getDeclaredConstructor().newInstance();
-            Object passive = loader.loadClass("fixture.PassiveTransformer").getDeclaredConstructor().newInstance();
+            Object observer = loader.loadClass("fixture.ObserverTransformer")
+                    .getDeclaredConstructor()
+                    .newInstance();
+            Object passive = loader.loadClass("fixture.PassiveTransformer")
+                    .getDeclaredConstructor()
+                    .newInstance();
             List<Object> chain = List.of(observer, passive);
             TransformChainCache.awaitPipeline(chain);
             byte[] sample = {4, 5, 6};
             TransformChainCache.run(chain, "demo.Observed", "demo.Observed", sample.clone());
             TransformChainCache.run(chain, "demo.Observed", "demo.Observed", sample.clone());
-            check(Hooks.observedCalls.get() == 2,
+            check(
+                    Hooks.observedCalls.get() == 2,
                     "Excluded liveTransformer was skipped: calls=" + Hooks.observedCalls.get());
             int expectedPassive = phase.equals("warm") ? 0 : 1;
-            check(Hooks.passiveCalls.get() == expectedPassive,
-                    "Non-excluded passive transformer unexpected calls=" + Hooks.passiveCalls.get() + ", expected=" + expectedPassive);
+            check(
+                    Hooks.passiveCalls.get() == expectedPassive,
+                    "Non-excluded passive transformer unexpected calls=" + Hooks.passiveCalls.get() + ", expected="
+                            + expectedPassive);
         } finally {
             TransformChainCache.release();
             RuntimeDiskCaches.close();
@@ -72,15 +81,22 @@ public final class DelegatedLegacyProbe implements Opcodes {
     }
 
     private static void check(boolean condition, String message) {
-        if (!condition) throw new AssertionError(message);
+        if (!condition) {
+            throw new AssertionError(message);
+        }
     }
 
     private static void writeFixtureJar(Path jarPath) throws IOException {
         try (JarOutputStream out = new JarOutputStream(Files.newOutputStream(jarPath))) {
-            writeEntry(out, "net/minecraft/launchwrapper/IClassTransformer.class", generateIClassTransformerInterface());
-            writeEntry(out, "fixture/ObserverTransformer.class",
+            writeEntry(
+                    out, "net/minecraft/launchwrapper/IClassTransformer.class", generateIClassTransformerInterface());
+            writeEntry(
+                    out,
+                    "fixture/ObserverTransformer.class",
                     generateTransformerClass("fixture/ObserverTransformer", "onObservedUnchanged"));
-            writeEntry(out, "fixture/PassiveTransformer.class",
+            writeEntry(
+                    out,
+                    "fixture/PassiveTransformer.class",
                     generateTransformerClass("fixture/PassiveTransformer", "onPassiveUnchanged"));
         }
     }
@@ -93,10 +109,15 @@ public final class DelegatedLegacyProbe implements Opcodes {
 
     private static byte[] generateIClassTransformerInterface() {
         ClassWriter cw = new ClassWriter(0);
-        cw.visit(V1_8, ACC_PUBLIC | ACC_ABSTRACT | ACC_INTERFACE,
-                "net/minecraft/launchwrapper/IClassTransformer", null, "java/lang/Object", null);
-        cw.visitMethod(ACC_PUBLIC | ACC_ABSTRACT, "transform",
-                "(Ljava/lang/String;Ljava/lang/String;[B)[B", null, null).visitEnd();
+        cw.visit(
+                V1_8,
+                ACC_PUBLIC | ACC_ABSTRACT | ACC_INTERFACE,
+                "net/minecraft/launchwrapper/IClassTransformer",
+                null,
+                "java/lang/Object",
+                null);
+        cw.visitMethod(ACC_PUBLIC | ACC_ABSTRACT, "transform", "(Ljava/lang/String;Ljava/lang/String;[B)[B", null, null)
+                .visitEnd();
         cw.visitEnd();
         return cw.toByteArray();
     }
@@ -104,8 +125,9 @@ public final class DelegatedLegacyProbe implements Opcodes {
     private static byte[] generateTransformerClass(String internalName, String hook) {
         String hooks = Hooks.class.getName().replace('.', '/');
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
-        cw.visit(V1_8, ACC_PUBLIC, internalName, null, "java/lang/Object",
-                new String[]{"net/minecraft/launchwrapper/IClassTransformer"});
+        cw.visit(V1_8, ACC_PUBLIC, internalName, null, "java/lang/Object", new String[] {
+            "net/minecraft/launchwrapper/IClassTransformer"
+        });
 
         MethodVisitor init = cw.visitMethod(ACC_PUBLIC, "<init>", "()V", null, null);
         init.visitCode();
@@ -115,8 +137,8 @@ public final class DelegatedLegacyProbe implements Opcodes {
         init.visitMaxs(1, 1);
         init.visitEnd();
 
-        MethodVisitor tr = cw.visitMethod(ACC_PUBLIC, "transform",
-                "(Ljava/lang/String;Ljava/lang/String;[B)[B", null, null);
+        MethodVisitor tr =
+                cw.visitMethod(ACC_PUBLIC, "transform", "(Ljava/lang/String;Ljava/lang/String;[B)[B", null, null);
         tr.visitCode();
         tr.visitVarInsn(ALOAD, 3);
         tr.visitMethodInsn(INVOKESTATIC, hooks, hook, "([B)[B", false);

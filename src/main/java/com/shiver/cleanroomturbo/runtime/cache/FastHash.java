@@ -16,7 +16,8 @@ public final class FastHash {
     private static final long P3 = 0x165667B19E3779F9L;
     private static final long P4 = 0x85EBCA77C2B2AE63L;
     private static final long P5 = 0x27D4EB2F165667C5L;
-    private static final VarHandle LONG_LE = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
+    private static final VarHandle LONG_LE =
+            MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
     private static final VarHandle INT_LE = MethodHandles.byteArrayViewVarHandle(int[].class, ByteOrder.LITTLE_ENDIAN);
 
     private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
@@ -60,8 +61,7 @@ public final class FastHash {
                 v4 = round(v4, getLongLE(data, i + 24));
                 i += 32;
             }
-            h = Long.rotateLeft(v1, 1) + Long.rotateLeft(v2, 7)
-                    + Long.rotateLeft(v3, 12) + Long.rotateLeft(v4, 18);
+            h = Long.rotateLeft(v1, 1) + Long.rotateLeft(v2, 7) + Long.rotateLeft(v3, 12) + Long.rotateLeft(v4, 18);
             h = mergeRound(h, v1);
             h = mergeRound(h, v2);
             h = mergeRound(h, v3);

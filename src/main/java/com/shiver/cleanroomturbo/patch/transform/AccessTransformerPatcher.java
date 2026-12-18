@@ -3,10 +3,11 @@ package com.shiver.cleanroomturbo.patch.transform;
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
 import com.shiver.cleanroomturbo.runtime.cache.Sha256;
-
 import org.objectweb.asm.Label;
 import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.tree.*;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.MethodNode;
 
 /**
  * Memoizes the audited stock Cleanroom 0.6.13-alpha {@code AccessTransformer.transform}
@@ -17,7 +18,9 @@ import org.objectweb.asm.tree.*;
 public final class AccessTransformerPatcher implements ClassPatcher, Opcodes {
     public static final String TARGET = "net/minecraftforge/fml/common/asm/transformers/AccessTransformer";
     private static final String STOCK_SHA256 = "e343b4cb8ea8b33909b7c60947ffa62e094946637ff81ac250196478700ed331";
-    private static final String MODIFIER = TARGET + "$Modifier", RULE_METHOD = "ct$ruleStates", RESTORE_METHOD = "ct$restoreRuleStates";
+    private static final String MODIFIER = TARGET + "$Modifier";
+    private static final String RULE_METHOD = "ct$ruleStates";
+    private static final String RESTORE_METHOD = "ct$restoreRuleStates";
 
     @Override
     public String targetInternalName() {
@@ -36,11 +39,18 @@ public final class AccessTransformerPatcher implements ClassPatcher, Opcodes {
         }
         ClassNode cn = ClassPatcher.readTree(basicClass);
         for (var m : cn.methods) {
-            if (!"transform".equals(m.name) || !"(Ljava/lang/String;Ljava/lang/String;[B)[B".equals(m.desc)) continue;
+            if (!"transform".equals(m.name) || !"(Ljava/lang/String;Ljava/lang/String;[B)[B".equals(m.desc)) {
+                continue;
+            }
             for (var insn : m.instructions) {
                 // The stock null and modifiers.containsKey checks have already run here.
-                if (insn instanceof FieldInsnNode f && f.getOpcode() == GETSTATIC && f.owner.equals(TARGET) && f.name.equals("DEBUG")) {
-                    if (!StockTransformMemo.add(cn, m, f, "ct$atMemo", RULE_METHOD, RESTORE_METHOD, STOCK_SHA256)) return null;
+                if (insn instanceof FieldInsnNode f
+                        && f.getOpcode() == GETSTATIC
+                        && f.owner.equals(TARGET)
+                        && f.name.equals("DEBUG")) {
+                    if (!StockTransformMemo.add(cn, m, f, "ct$atMemo", RULE_METHOD, RESTORE_METHOD, STOCK_SHA256)) {
+                        return null;
+                    }
                     cn.methods.add(ruleStates());
                     cn.methods.add(restoreRuleStates());
                     return ClassPatcher.writeFrames(loader, cn);
@@ -52,8 +62,15 @@ public final class AccessTransformerPatcher implements ClassPatcher, Opcodes {
 
     /** Emit inside AccessTransformer so its package-private Modifier needs no reflective access. */
     private static MethodNode ruleStates() {
-        var m = new MethodNode(ACC_PRIVATE | ACC_SYNTHETIC, RULE_METHOD, "(Ljava/lang/String;)" + StockTransformMemo.RULES, null, null);
-        Label enabled = new Label(), loop = new Label(), end = new Label();
+        var m = new MethodNode(
+                ACC_PRIVATE | ACC_SYNTHETIC,
+                RULE_METHOD,
+                "(Ljava/lang/String;)" + StockTransformMemo.RULES,
+                null,
+                null);
+        Label enabled = new Label();
+        Label loop = new Label();
+        Label end = new Label();
         m.visitFieldInsn(GETSTATIC, TARGET, "DEBUG", "Z");
         m.visitJumpInsn(IFEQ, enabled);
         m.visitInsn(ACONST_NULL);
@@ -62,7 +79,12 @@ public final class AccessTransformerPatcher implements ClassPatcher, Opcodes {
         m.visitVarInsn(ALOAD, 0);
         m.visitFieldInsn(GETFIELD, TARGET, "modifiers", "Lcom/google/common/collect/Multimap;");
         m.visitVarInsn(ALOAD, 1);
-        m.visitMethodInsn(INVOKEINTERFACE, "com/google/common/collect/Multimap", "get", "(Ljava/lang/Object;)Ljava/util/Collection;", true);
+        m.visitMethodInsn(
+                INVOKEINTERFACE,
+                "com/google/common/collect/Multimap",
+                "get",
+                "(Ljava/lang/Object;)Ljava/util/Collection;",
+                true);
         m.visitInsn(DUP);
         m.visitMethodInsn(INVOKEINTERFACE, "java/util/Collection", "size", "()I", true);
         m.visitTypeInsn(ANEWARRAY, StockTransformMemo.RULE);
@@ -84,12 +106,21 @@ public final class AccessTransformerPatcher implements ClassPatcher, Opcodes {
         m.visitVarInsn(ILOAD, 4);
         m.visitTypeInsn(NEW, StockTransformMemo.RULE);
         m.visitInsn(DUP);
-        for (String name : new String[]{"name", "desc"}) readField(m, name, "Ljava/lang/String;");
+        for (String name : new String[] {"name", "desc"}) {
+            readField(m, name, "Ljava/lang/String;");
+        }
         readField(m, "targetAccess", "I");
-        for (String name : new String[]{"changeFinal", "markFinal", "modifyClassVisibility"}) readField(m, name, "Z");
+        for (String name : new String[] {"changeFinal", "markFinal", "modifyClassVisibility"}) {
+            readField(m, name, "Z");
+        }
         readField(m, "oldAccess", "I");
         readField(m, "newAccess", "I");
-        m.visitMethodInsn(INVOKESPECIAL, StockTransformMemo.RULE, "<init>", "(Ljava/lang/String;Ljava/lang/String;IZZZII)V", false);
+        m.visitMethodInsn(
+                INVOKESPECIAL,
+                StockTransformMemo.RULE,
+                "<init>",
+                "(Ljava/lang/String;Ljava/lang/String;IZZZII)V",
+                false);
         m.visitInsn(AASTORE);
         m.visitIincInsn(4, 1);
         m.visitJumpInsn(GOTO, loop);
@@ -106,13 +137,23 @@ public final class AccessTransformerPatcher implements ClassPatcher, Opcodes {
 
     /** A cache hit must produce the diagnostic rule state that the stock transformer would write. */
     private static MethodNode restoreRuleStates() {
-        var m = new MethodNode(ACC_PRIVATE | ACC_SYNTHETIC, RESTORE_METHOD,
-                "(Ljava/lang/String;" + StockTransformMemo.RULES + ")V", null, null);
-        Label loop = new Label(), end = new Label();
+        var m = new MethodNode(
+                ACC_PRIVATE | ACC_SYNTHETIC,
+                RESTORE_METHOD,
+                "(Ljava/lang/String;" + StockTransformMemo.RULES + ")V",
+                null,
+                null);
+        Label loop = new Label();
+        Label end = new Label();
         m.visitVarInsn(ALOAD, 0);
         m.visitFieldInsn(GETFIELD, TARGET, "modifiers", "Lcom/google/common/collect/Multimap;");
         m.visitVarInsn(ALOAD, 1);
-        m.visitMethodInsn(INVOKEINTERFACE, "com/google/common/collect/Multimap", "get", "(Ljava/lang/Object;)Ljava/util/Collection;", true);
+        m.visitMethodInsn(
+                INVOKEINTERFACE,
+                "com/google/common/collect/Multimap",
+                "get",
+                "(Ljava/lang/Object;)Ljava/util/Collection;",
+                true);
         m.visitMethodInsn(INVOKEINTERFACE, "java/util/Collection", "iterator", "()Ljava/util/Iterator;", true);
         m.visitVarInsn(ASTORE, 3);
         m.visitInsn(ICONST_0);
@@ -125,7 +166,7 @@ public final class AccessTransformerPatcher implements ClassPatcher, Opcodes {
         m.visitMethodInsn(INVOKEINTERFACE, "java/util/Iterator", "next", "()Ljava/lang/Object;", true);
         m.visitTypeInsn(CHECKCAST, MODIFIER);
         m.visitVarInsn(ASTORE, 5);
-        for (String field : new String[]{"oldAccess", "newAccess"}) {
+        for (String field : new String[] {"oldAccess", "newAccess"}) {
             m.visitVarInsn(ALOAD, 5);
             m.visitVarInsn(ALOAD, 2);
             m.visitVarInsn(ILOAD, 4);

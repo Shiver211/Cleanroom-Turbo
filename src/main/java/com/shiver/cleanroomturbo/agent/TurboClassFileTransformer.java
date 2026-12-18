@@ -1,8 +1,8 @@
 package com.shiver.cleanroomturbo.agent;
 
+import com.shiver.cleanroomturbo.patch.ClassPatcher;
 import com.shiver.cleanroomturbo.patch.classloader.ActualClassLoaderPatcher;
 import com.shiver.cleanroomturbo.patch.classloader.FoundationBytecodeProviderPatcher;
-import com.shiver.cleanroomturbo.patch.ClassPatcher;
 import com.shiver.cleanroomturbo.patch.discovery.ModDiscoveryPatcher;
 import com.shiver.cleanroomturbo.patch.forge.EventBusPatcher;
 import com.shiver.cleanroomturbo.patch.forge.ForgeRegistryPatcher;
@@ -18,7 +18,6 @@ import com.shiver.cleanroomturbo.patch.transform.FmlTransformerPatcher;
 import com.shiver.cleanroomturbo.patch.transform.LoliDeobfMapPatcher;
 import com.shiver.cleanroomturbo.patch.transform.SoundTransformerPatcher;
 import com.shiver.cleanroomturbo.patch.transform.TransformChainPatcher;
-
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.security.ProtectionDomain;
@@ -45,33 +44,34 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
 
     public TurboClassFileTransformer(Instrumentation instrumentation) {
         this.instrumentation = instrumentation;
-        ClassPatcher[] all = new ClassPatcher[]{
-                new ActualClassLoaderPatcher(),
-                new TransformChainPatcher(),
-                new CleanroomUtilPatcher(),
-                new MixinProcessorPatcher(),
-                new FoundationBytecodeProviderPatcher(),
-                new SoundTransformerPatcher(),
-                new AccessTransformerPatcher(),
-                new AdditionalTransformPatcher(AdditionalTransformPatcher.FIELD),
-                new AdditionalTransformPatcher(AdditionalTransformPatcher.MARKER),
-                new ConstantPoolAnalysisPatcher(),
-                new DeobfuscationPatcher.TransformerPatcher(),
-                new DeobfuscationPatcher.RemapperPatcher(),
-                new LoliDeobfMapPatcher(),
-                new FmlTransformerPatcher.SubscriberPatcher(),
-                new FmlTransformerPatcher.SidePatcher(),
-                new FmlTransformerPatcher.SubscriptionPatcher(),
-                new ModDiscoveryPatcher.CleanroomDiscovererPatcher(),
-                new ModDiscoveryPatcher.JarDiscovererPatcher(),
-                new EventBusPatcher(),
-                new LoadContextPatcher.LoadControllerPatcher(),
-                new LoadContextPatcher.LoaderPatcher(),
-                new LoadContextPatcher.ContextSetterListenerPatcher(),
-                new ForgeRegistryPatcher(),
-                new ResourcePackPatcher.FallbackResourceManagerPatcher(),
-                new ResourcePackPatcher.AbstractResourcePackPatcher(),
-                new ResourcePackPatcher.FileResourcePackPatcher()
+        ClassPatcher[] all = new ClassPatcher[] {
+            new ActualClassLoaderPatcher(),
+            new TransformChainPatcher(),
+            new CleanroomUtilPatcher(),
+            new MixinProcessorPatcher(),
+            new FoundationBytecodeProviderPatcher(),
+            new SoundTransformerPatcher(),
+            new AccessTransformerPatcher(),
+            new AdditionalTransformPatcher(AdditionalTransformPatcher.FIELD),
+            new AdditionalTransformPatcher(AdditionalTransformPatcher.MARKER),
+            new ConstantPoolAnalysisPatcher(),
+            new DeobfuscationPatcher.TransformerPatcher(),
+            new DeobfuscationPatcher.RemapperPatcher(),
+            new LoliDeobfMapPatcher(),
+            new FmlTransformerPatcher.SubscriberPatcher(),
+            new FmlTransformerPatcher.SidePatcher(),
+            new FmlTransformerPatcher.SubscriptionPatcher(),
+            new ModDiscoveryPatcher.CleanroomDiscovererPatcher(),
+            new ModDiscoveryPatcher.JarDiscovererPatcher(),
+            new EventBusPatcher(),
+            new LoadContextPatcher.LoadControllerPatcher(),
+            new LoadContextPatcher.LoaderPatcher(),
+            new LoadContextPatcher.ContextSetterListenerPatcher(),
+            new ForgeRegistryPatcher(),
+            new ResourcePackPatcher.FallbackResourceManagerPatcher(),
+            new ResourcePackPatcher.AbstractResourcePackPatcher(),
+            new ResourcePackPatcher.FileResourcePackPatcher(),
+            new ResourcePackPatcher.FolderResourcePackPatcher()
         };
         Map.Entry<String, ClassPatcher>[] entries = new Map.Entry[all.length];
         Set<String> pending = ConcurrentHashMap.newKeySet(all.length);
@@ -91,8 +91,7 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
             String className,
             Class<?> classBeingRedefined,
             ProtectionDomain protectionDomain,
-            byte[] classfileBuffer
-    ) {
+            byte[] classfileBuffer) {
         if (className == null || classfileBuffer == null) {
             return null;
         }

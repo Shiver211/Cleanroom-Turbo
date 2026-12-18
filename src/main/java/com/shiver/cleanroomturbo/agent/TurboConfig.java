@@ -23,7 +23,8 @@ public final class TurboConfig {
     private static volatile boolean discoveryCache = getBoolProp("cleanroomturbo.discoveryCache", true);
     private static volatile boolean transformCache = getBoolProp("cleanroomturbo.transformCache", true);
     private static volatile boolean speculativeTransforms = getBoolProp("cleanroomturbo.speculativeTransforms", true);
-    private static final LiveMatcher liveTransformers = LiveMatcher.parse(System.getProperty("cleanroomturbo.liveTransformers"));
+    private static final LiveMatcher liveTransformers =
+            LiveMatcher.parse(System.getProperty("cleanroomturbo.liveTransformers"));
     private static volatile boolean diskCache = getBoolProp("cleanroomturbo.diskCache", true);
     private static volatile boolean classBytesDiskCache = getBoolProp("cleanroomturbo.classBytesDiskCache", true);
     private static volatile boolean classBytesPreload = getBoolProp("cleanroomturbo.classBytesPreload", true);
@@ -37,11 +38,11 @@ public final class TurboConfig {
     private static volatile boolean registry = getBoolProp("cleanroomturbo.registry", true);
     private static volatile boolean resources = getBoolProp("cleanroomturbo.resources", true);
     private static volatile String cacheDir = System.getProperty("cleanroomturbo.cacheDir", "cache/cleanroom-turbo");
-    private static volatile int discovererThreads = getIntProp("cleanroomturbo.discovererThreads",
+    private static volatile int discovererThreads = getIntProp(
+            "cleanroomturbo.discovererThreads",
             Math.max(2, Math.min(16, Runtime.getRuntime().availableProcessors())));
 
-    private TurboConfig() {
-    }
+    private TurboConfig() {}
 
     static void initFromAgentArgs(String agentArgs) {
         if (agentArgs == null || agentArgs.isBlank()) {
@@ -78,11 +79,19 @@ public final class TurboConfig {
         if (parsed.containsKey("speculativeTransforms")) {
             speculativeTransforms = Boolean.parseBoolean(parsed.get("speculativeTransforms"));
         }
-        if (parsed.containsKey("diskCache")) diskCache = Boolean.parseBoolean(parsed.get("diskCache"));
-        if (parsed.containsKey("classBytesDiskCache")) classBytesDiskCache = Boolean.parseBoolean(parsed.get("classBytesDiskCache"));
-        if (parsed.containsKey("classBytesPreload")) classBytesPreload = Boolean.parseBoolean(parsed.get("classBytesPreload"));
+        if (parsed.containsKey("diskCache")) {
+            diskCache = Boolean.parseBoolean(parsed.get("diskCache"));
+        }
+        if (parsed.containsKey("classBytesDiskCache")) {
+            classBytesDiskCache = Boolean.parseBoolean(parsed.get("classBytesDiskCache"));
+        }
+        if (parsed.containsKey("classBytesPreload")) {
+            classBytesPreload = Boolean.parseBoolean(parsed.get("classBytesPreload"));
+        }
         rawPreloadMiB = parsedInt(parsed, "rawPreloadMiB", rawPreloadMiB);
-        if (parsed.containsKey("transformDiskCache")) transformDiskCache = Boolean.parseBoolean(parsed.get("transformDiskCache"));
+        if (parsed.containsKey("transformDiskCache")) {
+            transformDiskCache = Boolean.parseBoolean(parsed.get("transformDiskCache"));
+        }
         rawCacheMemoryMiB = parsedInt(parsed, "rawCacheMemoryMiB", rawCacheMemoryMiB);
         rawCacheDiskMiB = parsedInt(parsed, "rawCacheDiskMiB", rawCacheDiskMiB);
         transformCacheMemoryMiB = parsedInt(parsed, "transformCacheMemoryMiB", transformCacheMemoryMiB);
@@ -143,19 +152,48 @@ public final class TurboConfig {
     }
 
     private static int parsedInt(Map<String, String> args, String key, int previous) {
-        try { return Math.max(1, Integer.parseInt(args.get(key))); }
-        catch (NumberFormatException e) { return previous; }
+        try {
+            return Math.max(1, Integer.parseInt(args.get(key)));
+        } catch (NumberFormatException e) {
+            return previous;
+        }
     }
 
-    public static boolean isDiskCacheEnabled() { return diskCache; }
-    public static boolean isClassBytesDiskCacheEnabled() { return diskCache && isClassBytesCacheEnabled() && classBytesDiskCache; }
-    public static boolean isClassBytesPreloadEnabled() { return isClassBytesDiskCacheEnabled() && classBytesPreload; }
-    public static int getRawPreloadMiB() { return rawPreloadMiB; }
-    public static boolean isTransformDiskCacheEnabled() { return diskCache && isTransformCacheEnabled() && transformDiskCache; }
-    public static int getRawCacheMemoryMiB() { return rawCacheMemoryMiB; }
-    public static int getRawCacheDiskMiB() { return rawCacheDiskMiB; }
-    public static int getTransformCacheMemoryMiB() { return transformCacheMemoryMiB; }
-    public static int getTransformCacheDiskMiB() { return transformCacheDiskMiB; }
+    public static boolean isDiskCacheEnabled() {
+        return diskCache;
+    }
+
+    public static boolean isClassBytesDiskCacheEnabled() {
+        return diskCache && isClassBytesCacheEnabled() && classBytesDiskCache;
+    }
+
+    public static boolean isClassBytesPreloadEnabled() {
+        return isClassBytesDiskCacheEnabled() && classBytesPreload;
+    }
+
+    public static int getRawPreloadMiB() {
+        return rawPreloadMiB;
+    }
+
+    public static boolean isTransformDiskCacheEnabled() {
+        return diskCache && isTransformCacheEnabled() && transformDiskCache;
+    }
+
+    public static int getRawCacheMemoryMiB() {
+        return rawCacheMemoryMiB;
+    }
+
+    public static int getRawCacheDiskMiB() {
+        return rawCacheDiskMiB;
+    }
+
+    public static int getTransformCacheMemoryMiB() {
+        return transformCacheMemoryMiB;
+    }
+
+    public static int getTransformCacheDiskMiB() {
+        return transformCacheDiskMiB;
+    }
 
     public static boolean isDebug() {
         return debug;
@@ -211,13 +249,17 @@ public final class TurboConfig {
         static LiveMatcher parse(String propValue) {
             LinkedHashSet<String> allRules = new LinkedHashSet<>();
             addTokens(allRules, propValue);
-            if (allRules.isEmpty()) return EMPTY;
+            if (allRules.isEmpty()) {
+                return EMPTY;
+            }
             Set<String> exact = new LinkedHashSet<>();
             List<String> prefixes = new ArrayList<>();
             for (String rule : allRules) {
                 if (rule.endsWith("*")) {
                     String prefix = rule.substring(0, rule.length() - 1);
-                    if (!prefix.isEmpty()) prefixes.add(prefix);
+                    if (!prefix.isEmpty()) {
+                        prefixes.add(prefix);
+                    }
                 } else if (rule.endsWith(".")) {
                     prefixes.add(rule);
                 } else {
@@ -228,23 +270,36 @@ public final class TurboConfig {
         }
 
         private static void addTokens(Set<String> out, String raw) {
-            if (raw == null || raw.isBlank()) return;
+            if (raw == null || raw.isBlank()) {
+                return;
+            }
             for (String token : raw.split("[,;|\\s]+")) {
                 String trimmed = token.trim();
-                if (!trimmed.isEmpty()) out.add(trimmed);
+                if (!trimmed.isEmpty()) {
+                    out.add(trimmed);
+                }
             }
         }
 
         boolean matches(String rawName, String logicalName) {
-            if (exact.isEmpty() && prefixes.length == 0) return false;
-            return matchesSingle(rawName) || (logicalName != null && !logicalName.equals(rawName) && matchesSingle(logicalName));
+            if (exact.isEmpty() && prefixes.length == 0) {
+                return false;
+            }
+            return matchesSingle(rawName)
+                    || (logicalName != null && !logicalName.equals(rawName) && matchesSingle(logicalName));
         }
 
         private boolean matchesSingle(String name) {
-            if (name == null || name.isEmpty()) return false;
-            if (exact.contains(name)) return true;
+            if (name == null || name.isEmpty()) {
+                return false;
+            }
+            if (exact.contains(name)) {
+                return true;
+            }
             for (String prefix : prefixes) {
-                if (name.startsWith(prefix)) return true;
+                if (name.startsWith(prefix)) {
+                    return true;
+                }
             }
             return false;
         }

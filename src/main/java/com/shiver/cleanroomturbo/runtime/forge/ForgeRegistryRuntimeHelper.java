@@ -19,8 +19,7 @@ public final class ForgeRegistryRuntimeHelper {
     private static final Object[] EMPTY_OBJECTS = new Object[0];
     private static final int MAX_DENSE_ARRAY_SIZE = 262_144;
 
-    private ForgeRegistryRuntimeHelper() {
-    }
+    private ForgeRegistryRuntimeHelper() {}
 
     public static Object[] buildValuesSnapshot(Map<Integer, ?> ids, BitSet availabilityMap) {
         if (ids == null || ids.isEmpty() || availabilityMap == null) {

@@ -1,9 +1,19 @@
 package com.shiver.cleanroomturbo.runtime.forge;
 
-import org.junit.jupiter.api.Test;
-import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Type;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.objectweb.asm.Opcodes.ACC_ABSTRACT;
+import static org.objectweb.asm.Opcodes.ACC_ANNOTATION;
+import static org.objectweb.asm.Opcodes.ACC_INTERFACE;
+import static org.objectweb.asm.Opcodes.ACC_PRIVATE;
+import static org.objectweb.asm.Opcodes.ACC_PUBLIC;
+import static org.objectweb.asm.Opcodes.ACC_STATIC;
+import static org.objectweb.asm.Opcodes.ACC_SYNTHETIC;
+import static org.objectweb.asm.Opcodes.RETURN;
+import static org.objectweb.asm.Opcodes.V1_8;
 
 import java.lang.annotation.Annotation;
 import java.lang.annotation.ElementType;
@@ -11,11 +21,16 @@ import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
 import java.util.Set;
-
-import static org.junit.jupiter.api.Assertions.*;
-import static org.objectweb.asm.Opcodes.*;
+import org.junit.jupiter.api.Test;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Type;
 
 class EventBusRuntimeHelperTest {
 
@@ -24,6 +39,7 @@ class EventBusRuntimeHelperTest {
     @interface FakeSubscribe {}
 
     static class FakeEvent {}
+
     static class SubFakeEvent extends FakeEvent {}
 
     interface EventIface {
@@ -71,6 +87,7 @@ class EventBusRuntimeHelperTest {
 
     static class NoSubscribeHandler {
         public void foo(FakeEvent e) {}
+
         public static void bar(FakeEvent e) {}
     }
 
@@ -129,11 +146,13 @@ class EventBusRuntimeHelperTest {
     }
 
     private static Method[] cleanroomOriginalScan(
-            Class<?> scanTarget, Set<? extends Class<?>> supers, boolean isStatic,
+            Class<?> scanTarget,
+            Set<? extends Class<?>> supers,
+            boolean isStatic,
             Class<? extends Annotation> subscribeClass) {
-        java.util.List<Method> result = new java.util.ArrayList<>();
+        List<Method> result = new ArrayList<>();
         for (Method method : scanTarget.getMethods()) {
-            if (isStatic != java.lang.reflect.Modifier.isStatic(method.getModifiers())) {
+            if (isStatic != Modifier.isStatic(method.getModifiers())) {
                 continue;
             }
             // 原实现会在读取注解之前强制解析声明方法的类型，只忽略方法不存在。
@@ -153,7 +172,7 @@ class EventBusRuntimeHelperTest {
                             return null;
                         }
                     })
-                    .filter(java.util.Objects::nonNull)
+                    .filter(Objects::nonNull)
                     .filter(m -> m.isAnnotationPresent(subscribeClass))
                     .findFirst()
                     .orElse(null);
@@ -207,22 +226,34 @@ class EventBusRuntimeHelperTest {
     @Test
     void fastReturnsEmptyWhenNoSuperDeclaresSubscribe() {
         Method[] methods = EventBusRuntimeHelper.findSubscribeMethods(
-                NoSubscribeHandler.class, orderedSupers(NoSubscribeHandler.class, Object.class), false, FakeSubscribe.class, FakeEvent.class);
+                NoSubscribeHandler.class,
+                orderedSupers(NoSubscribeHandler.class, Object.class),
+                false,
+                FakeSubscribe.class,
+                FakeEvent.class);
         assertEquals(0, methods.length);
     }
 
     @Test
     void validatesArgumentCountAndEventTypeExactly() {
-        IllegalArgumentException countEx = assertThrows(IllegalArgumentException.class, () ->
-                EventBusRuntimeHelper.findSubscribeMethods(
-                        BadArgCountHandler.class, orderedSupers(BadArgCountHandler.class, Object.class),
-                        false, FakeSubscribe.class, FakeEvent.class));
+        IllegalArgumentException countEx = assertThrows(
+                IllegalArgumentException.class,
+                () -> EventBusRuntimeHelper.findSubscribeMethods(
+                        BadArgCountHandler.class,
+                        orderedSupers(BadArgCountHandler.class, Object.class),
+                        false,
+                        FakeSubscribe.class,
+                        FakeEvent.class));
         assertTrue(countEx.getMessage().contains("requires 2 arguments"));
 
-        IllegalArgumentException typeEx = assertThrows(IllegalArgumentException.class, () ->
-                EventBusRuntimeHelper.findSubscribeMethods(
-                        BadArgTypeHandler.class, orderedSupers(BadArgTypeHandler.class, Object.class),
-                        false, FakeSubscribe.class, FakeEvent.class));
+        IllegalArgumentException typeEx = assertThrows(
+                IllegalArgumentException.class,
+                () -> EventBusRuntimeHelper.findSubscribeMethods(
+                        BadArgTypeHandler.class,
+                        orderedSupers(BadArgTypeHandler.class, Object.class),
+                        false,
+                        FakeSubscribe.class,
+                        FakeEvent.class));
         assertTrue(typeEx.getMessage().contains("not an Event"));
     }
 
@@ -232,15 +263,14 @@ class EventBusRuntimeHelperTest {
         assertArrayEquals(
                 cleanroomOriginalScan(CovariantChild.class, supers1, false),
                 EventBusRuntimeHelper.findSubscribeMethods(
-                        CovariantChild.class, supers1, false, FakeSubscribe.class, FakeEvent.class)
-        );
+                        CovariantChild.class, supers1, false, FakeSubscribe.class, FakeEvent.class));
 
-        Set<Class<?>> supers2 = orderedSupers(CovariantAnnotatedChild.class, CovariantAnnotatedBase.class, Object.class);
+        Set<Class<?>> supers2 =
+                orderedSupers(CovariantAnnotatedChild.class, CovariantAnnotatedBase.class, Object.class);
         assertArrayEquals(
                 cleanroomOriginalScan(CovariantAnnotatedChild.class, supers2, false),
                 EventBusRuntimeHelper.findSubscribeMethods(
-                        CovariantAnnotatedChild.class, supers2, false, FakeSubscribe.class, FakeEvent.class)
-        );
+                        CovariantAnnotatedChild.class, supers2, false, FakeSubscribe.class, FakeEvent.class));
     }
 
     @Test
@@ -260,34 +290,40 @@ class EventBusRuntimeHelperTest {
         Class<?> subscriberClass = optionalSubscriber(false, true);
         Set<Class<?>> instSupers = orderedSupers(subscriberClass, Object.class);
         assertThrows(NoClassDefFoundError.class, () -> cleanroomOriginalScan(subscriberClass, instSupers, false));
-        assertThrows(NoClassDefFoundError.class, () -> EventBusRuntimeHelper.findSubscribeMethods(
-                subscriberClass, instSupers, false, FakeSubscribe.class, FakeEvent.class));
+        assertThrows(
+                NoClassDefFoundError.class,
+                () -> EventBusRuntimeHelper.findSubscribeMethods(
+                        subscriberClass, instSupers, false, FakeSubscribe.class, FakeEvent.class));
     }
 
     @Test
     void rejectsMissingPrivateTypesBeforeCheckingStaticMethodAnnotations() {
         // 原实现先加载声明类型，即使匹配的公开静态方法没有订阅注解，也必须抛出错误。
-        for (boolean annotated : new boolean[]{true, false}) {
+        for (boolean annotated : new boolean[] {true, false}) {
             Class<?> subscriberClass = optionalSubscriber(true, annotated);
             Set<Class<?>> supers = Set.of(subscriberClass);
             assertThrows(NoClassDefFoundError.class, () -> cleanroomOriginalScan(subscriberClass, supers, true));
-            assertThrows(NoClassDefFoundError.class, () -> EventBusRuntimeHelper.findSubscribeMethods(
-                    subscriberClass, supers, true, FakeSubscribe.class, FakeEvent.class));
+            assertThrows(
+                    NoClassDefFoundError.class,
+                    () -> EventBusRuntimeHelper.findSubscribeMethods(
+                            subscriberClass, supers, true, FakeSubscribe.class, FakeEvent.class));
         }
     }
 
     @Test
     void keepsInheritedSubscriptionsIsolatedAcrossAnnotationClassLoaders() {
         String annotationName = "net/minecraftforge/fml/common/eventhandler/SubscribeEvent";
-        var annotations = new java.util.ArrayList<Class<? extends Annotation>>();
-        var subscriberLoaders = new java.util.ArrayList<DefiningLoader>();
+        var annotations = new ArrayList<Class<? extends Annotation>>();
+        var subscriberLoaders = new ArrayList<DefiningLoader>();
         for (int i = 0; i < 2; i++) {
             DefiningLoader apiLoader = new DefiningLoader(getClass().getClassLoader());
-            Class<? extends Annotation> annotation = apiLoader.define(annotationName, annotationBytes(annotationName))
+            Class<? extends Annotation> annotation = apiLoader
+                    .define(annotationName, annotationBytes(annotationName))
                     .asSubclass(Annotation.class);
             annotations.add(annotation);
             subscriberLoaders.add(new DefiningLoader(apiLoader));
-            EventBusRuntimeHelper.findSubscribeMethods(Object.class, Set.of(Object.class), true, annotation, FakeEvent.class);
+            EventBusRuntimeHelper.findSubscribeMethods(
+                    Object.class, Set.of(Object.class), true, annotation, FakeEvent.class);
         }
         assertNotSame(annotations.get(0), annotations.get(1));
 
@@ -295,8 +331,9 @@ class EventBusRuntimeHelperTest {
             DefiningLoader loader = subscriberLoaders.get(i);
             String baseName = "generated/BaseHandler";
             String childName = "generated/ChildHandler";
-            Class<?> base = loader.define(baseName, handlerBytes(baseName, "java/lang/Object",
-                    Type.getDescriptor(annotations.get(i)), false, false));
+            Class<?> base = loader.define(
+                    baseName,
+                    handlerBytes(baseName, "java/lang/Object", Type.getDescriptor(annotations.get(i)), false, false));
             Class<?> child = loader.define(childName, handlerBytes(childName, baseName, null, false, false));
             Set<Class<?>> supers = orderedSupers(child, base, Object.class);
             Class<? extends Annotation> annotation = annotations.get(i);
@@ -305,30 +342,46 @@ class EventBusRuntimeHelperTest {
             assertEquals(1, expected.length);
 
             // 先缓存另一注解的空结果，再查询正确注解，最后验证非空缓存也不会串用。
-            assertEquals(0, EventBusRuntimeHelper.findSubscribeMethods(
-                    child, supers, false, otherAnnotation, FakeEvent.class).length);
-            assertArrayEquals(expected, EventBusRuntimeHelper.findSubscribeMethods(
-                    child, supers, false, annotation, FakeEvent.class));
-            assertEquals(0, EventBusRuntimeHelper.findSubscribeMethods(
-                    child, supers, false, otherAnnotation, FakeEvent.class).length);
-            assertArrayEquals(expected, EventBusRuntimeHelper.findSubscribeMethods(
-                    child, supers, false, annotation, FakeEvent.class));
+            assertEquals(
+                    0,
+                    EventBusRuntimeHelper.findSubscribeMethods(child, supers, false, otherAnnotation, FakeEvent.class)
+                            .length);
+            assertArrayEquals(
+                    expected,
+                    EventBusRuntimeHelper.findSubscribeMethods(child, supers, false, annotation, FakeEvent.class));
+            assertEquals(
+                    0,
+                    EventBusRuntimeHelper.findSubscribeMethods(child, supers, false, otherAnnotation, FakeEvent.class)
+                            .length);
+            assertArrayEquals(
+                    expected,
+                    EventBusRuntimeHelper.findSubscribeMethods(child, supers, false, annotation, FakeEvent.class));
         }
     }
 
     private static Class<?> optionalSubscriber(boolean isStatic, boolean annotated) {
         String name = "generated/OptionalSubscriber";
-        return new DefiningLoader(EventBusRuntimeHelperTest.class.getClassLoader()).define(name,
-                handlerBytes(name, "java/lang/Object", annotated ? Type.getDescriptor(FakeSubscribe.class) : null,
-                        isStatic, true));
+        return new DefiningLoader(EventBusRuntimeHelperTest.class.getClassLoader())
+                .define(
+                        name,
+                        handlerBytes(
+                                name,
+                                "java/lang/Object",
+                                annotated ? Type.getDescriptor(FakeSubscribe.class) : null,
+                                isStatic,
+                                true));
     }
 
-    private static byte[] handlerBytes(String name, String superName, String annotationDescriptor,
-                                       boolean isStatic, boolean missingPrivateType) {
+    private static byte[] handlerBytes(
+            String name, String superName, String annotationDescriptor, boolean isStatic, boolean missingPrivateType) {
         ClassWriter cw = new ClassWriter(0);
         cw.visit(V1_8, ACC_PUBLIC, name, null, superName, null);
-        MethodVisitor method = cw.visitMethod(ACC_PUBLIC | (isStatic ? ACC_STATIC : 0), "onEvent",
-                "(" + Type.getDescriptor(FakeEvent.class) + ")V", null, null);
+        MethodVisitor method = cw.visitMethod(
+                ACC_PUBLIC | (isStatic ? ACC_STATIC : 0),
+                "onEvent",
+                "(" + Type.getDescriptor(FakeEvent.class) + ")V",
+                null,
+                null);
         if (annotationDescriptor != null) {
             method.visitAnnotation(annotationDescriptor, true).visitEnd();
         }
@@ -337,8 +390,12 @@ class EventBusRuntimeHelperTest {
         method.visitMaxs(0, isStatic ? 1 : 2);
         method.visitEnd();
         if (missingPrivateType) {
-            MethodVisitor hidden = cw.visitMethod(ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC,
-                    "lambda$missing$0", "(Lnonexistent/optional/MissingDep;)V", null, null);
+            MethodVisitor hidden = cw.visitMethod(
+                    ACC_PRIVATE | ACC_STATIC | ACC_SYNTHETIC,
+                    "lambda$missing$0",
+                    "(Lnonexistent/optional/MissingDep;)V",
+                    null,
+                    null);
             hidden.visitCode();
             hidden.visitInsn(RETURN);
             hidden.visitMaxs(0, 1);
@@ -350,8 +407,13 @@ class EventBusRuntimeHelperTest {
 
     private static byte[] annotationBytes(String name) {
         ClassWriter cw = new ClassWriter(0);
-        cw.visit(V1_8, ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT | ACC_ANNOTATION,
-                name, null, "java/lang/Object", new String[]{"java/lang/annotation/Annotation"});
+        cw.visit(
+                V1_8,
+                ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT | ACC_ANNOTATION,
+                name,
+                null,
+                "java/lang/Object",
+                new String[] {"java/lang/annotation/Annotation"});
         var retention = cw.visitAnnotation(Type.getDescriptor(Retention.class), true);
         retention.visitEnum("value", Type.getDescriptor(RetentionPolicy.class), "RUNTIME");
         retention.visitEnd();

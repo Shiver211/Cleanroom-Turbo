@@ -4,7 +4,6 @@ import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.runtime.bytecode.BytePatternMatcher;
 import com.shiver.cleanroomturbo.runtime.cache.RuntimeDiskCaches;
 import com.shiver.cleanroomturbo.runtime.cache.Sha256;
-
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
@@ -89,8 +88,7 @@ public final class ModDiscoveryRuntimeHelper {
                 boolean forceLoadAsMod,
                 boolean containsFmlMod,
                 String corePlugin,
-                String tweakClass
-        ) {
+                String tweakClass) {
             this.manifestAttrs = manifestAttrs;
             this.modIds = modIds;
             this.modType = modType;
@@ -113,8 +111,7 @@ public final class ModDiscoveryRuntimeHelper {
     private static volatile Field sourceTypeField;
     private static volatile Object jarContainerTypeEnum;
 
-    private ModDiscoveryRuntimeHelper() {
-    }
+    private ModDiscoveryRuntimeHelper() {}
 
     /**
      * Allocation-free exact match equivalent to {@code ^[^\s$]+(\$\S+)?\.class$}.
@@ -163,19 +160,24 @@ public final class ModDiscoveryRuntimeHelper {
             URL[] classpathUrls,
             boolean disableExternalManifest,
             Map<?, ?> modTypes,
-            ClassLoader fmlLoader
-    ) {
+            ClassLoader fmlLoader) {
         EARLY_SCANNED.clear();
         List<File> files = collectUniqueArchives(candidates, classpathUrls);
-        if (files.isEmpty()) return;
+        if (files.isEmpty()) {
+            return;
+        }
         Set<String> descriptors = new TreeSet<>();
         // Forge keys are ASM Type objects from the game loader; Type.toString() is the JVM descriptor.
-        for (Object type : modTypes.keySet()) descriptors.add(type.toString());
+        for (Object type : modTypes.keySet()) {
+            descriptors.add(type.toString());
+        }
         preScanArchives(files, disableExternalManifest, descriptors, fmlLoader, cacheFile());
     }
 
     private static Path cacheFile() {
-        if (!TurboConfig.isDiskCacheEnabled() || !TurboConfig.isDiscoveryCacheEnabled()) return null;
+        if (!TurboConfig.isDiskCacheEnabled() || !TurboConfig.isDiscoveryCacheEnabled()) {
+            return null;
+        }
         try {
             return Path.of(TurboConfig.getCacheDir()).resolve(DiscoveryDiskCache.FILE_NAME);
         } catch (InvalidPathException e) {
@@ -184,22 +186,36 @@ public final class ModDiscoveryRuntimeHelper {
         }
     }
 
-    static void preScanArchives(List<File> files, boolean disableMeta, Set<String> descriptors,
-                                ClassLoader fmlLoader, Path cacheFile) {
+    static void preScanArchives(
+            List<File> files, boolean disableMeta, Set<String> descriptors, ClassLoader fmlLoader, Path cacheFile) {
         long start = System.nanoTime();
         String fingerprint = String.join("|", new TreeSet<>(descriptors));
         var old = DiscoveryDiskCache.load(cacheFile, fingerprint);
         var scanner = new EarlyScanner(descriptorPatterns(descriptors), disableMeta, cacheFile != null, old);
-        List<Scanned> results = new ArrayList<>(files.size());
-        int threads = Math.min(files.size(), TurboConfig.getDiscovererThreads());
+        List<File> orderedFiles = new ArrayList<>(files);
+        if (orderedFiles.size() > 1) {
+            orderedFiles.sort((a, b) -> Long.compare(b.length(), a.length()));
+        }
+        List<Scanned> results = new ArrayList<>(orderedFiles.size());
+        int threads = Math.min(orderedFiles.size(), TurboConfig.getDiscovererThreads());
         if (threads <= 1) {
-            for (File f : files) results.add(scanner.scan(f));
+            for (File f : orderedFiles) {
+                results.add(scanner.scan(f));
+            }
         } else {
-            try (var pool = Executors.newFixedThreadPool(threads,
-                    Thread.ofPlatform().daemon().name("CleanroomTurbo-EarlyDiscovery-", 0).factory())) {
-                List<Future<Scanned>> futures = new ArrayList<>(files.size());
-                for (File f : files) futures.add(pool.submit(() -> scanner.scan(f)));
-                for (var future : futures) results.add(future.get());
+            try (var pool = Executors.newFixedThreadPool(
+                    threads,
+                    Thread.ofPlatform()
+                            .daemon()
+                            .name("CleanroomTurbo-EarlyDiscovery-", 0)
+                            .factory())) {
+                List<Future<Scanned>> futures = new ArrayList<>(orderedFiles.size());
+                for (File f : orderedFiles) {
+                    futures.add(pool.submit(() -> scanner.scan(f)));
+                }
+                for (var future : futures) {
+                    results.add(future.get());
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -214,7 +230,9 @@ public final class ModDiscoveryRuntimeHelper {
         Map<String, DiscoveryDiskCache.Entry> next = new HashMap<>();
         int hits = 0;
         for (Scanned result : results) {
-            if (result == null) continue;
+            if (result == null) {
+                continue;
+            }
             DiscoveryDiskCache.Entry record = result.hit;
             EarlyScannedJar data;
             if (record != null) {
@@ -222,21 +240,31 @@ public final class ModDiscoveryRuntimeHelper {
                 hits++;
             } else {
                 if (reader == null && result.input.needsForge()) {
-                    try { reader = ForgeDiscoveryReader.bind(fmlLoader); }
-                    catch (ReflectiveOperationException | LinkageError e) {
+                    try {
+                        reader = ForgeDiscoveryReader.bind(fmlLoader);
+                    } catch (ReflectiveOperationException | LinkageError e) {
                         EARLY_SCANNED.clear();
                         TurboConfig.warn("Forge discovery parser unavailable; using original discovery", e);
                         return;
                     }
                 }
-                try { data = result.input.resolve(result.file, reader, descriptors); }
-                catch (ReflectiveOperationException | RuntimeException e) { continue; } // original Forge error handling
-                if (cacheFile != null) record = new DiscoveryDiskCache.Entry(result.jarHash, result.metaHash, data);
+                try {
+                    data = result.input.resolve(result.file, reader, descriptors);
+                } catch (ReflectiveOperationException | RuntimeException e) {
+                    continue;
+                } // original Forge error handling
+                if (cacheFile != null && result.jarHash != null) {
+                    record = new DiscoveryDiskCache.Entry(result.jarHash, result.metaHash, data);
+                }
             }
             EARLY_SCANNED.put(result.file, data);
-            if (record != null) next.put(result.file.getPath(), record);
+            if (record != null) {
+                next.put(result.file.getPath(), record);
+            }
         }
-        if (cacheFile != null && !next.equals(old)) DiscoveryDiskCache.save(cacheFile, fingerprint, next);
+        if (cacheFile != null && !next.equals(old)) {
+            DiscoveryDiskCache.save(cacheFile, fingerprint, next);
+        }
         TurboConfig.debugLog("Early discovery: " + hits + " cached / " + files.size() + " archives in "
                 + (System.nanoTime() - start) / 1_000_000 + " ms");
     }
@@ -245,61 +273,100 @@ public final class ModDiscoveryRuntimeHelper {
         return absFile == null ? null : EARLY_SCANNED.remove(absFile);
     }
 
-    public static void clearEarlyScanned() { EARLY_SCANNED.clear(); }
+    public static void clearEarlyScanned() {
+        EARLY_SCANNED.clear();
+    }
 
     private record Scanned(File file, String jarHash, String metaHash, DiscoveryDiskCache.Entry hit, JarInput input) {}
 
     private record JarInput(Attributes attrs, String knownId, byte[] metadata, List<byte[]> candidates) {
-        boolean needsForge() { return metadata != null || !candidates.isEmpty(); }
+        boolean needsForge() {
+            return metadata != null || !candidates.isEmpty();
+        }
 
-        EarlyScannedJar resolve(File file, ForgeDiscoveryReader reader, Set<String> descriptors) throws ReflectiveOperationException {
+        EarlyScannedJar resolve(File file, ForgeDiscoveryReader reader, Set<String> descriptors)
+                throws ReflectiveOperationException {
             var ids = new LinkedHashSet<String>();
-            if (knownId != null) ids.add(knownId);
-            if (metadata != null) reader.collectMetadataIds(new ByteArrayInputStream(metadata), file.getName(), ids);
-            for (byte[] bytes : candidates) reader.collectModIds(new ByteArrayInputStream(bytes), descriptors, ids);
-            String type = attr(attrs, "ModType"), tweak = attr(attrs, "TweakClass");
-            return new EarlyScannedJar(attrs, List.copyOf(ids), type == null || type.isEmpty() ? "FML" : type,
+            if (knownId != null) {
+                ids.add(knownId);
+            }
+            if (metadata != null) {
+                reader.collectMetadataIds(new ByteArrayInputStream(metadata), file.getName(), ids);
+            }
+            for (byte[] bytes : candidates) {
+                reader.collectModIds(new ByteArrayInputStream(bytes), descriptors, ids);
+            }
+            String type = attr(attrs, "ModType");
+            String tweak = attr(attrs, "TweakClass");
+            return new EarlyScannedJar(
+                    attrs,
+                    List.copyOf(ids),
+                    type == null || type.isEmpty() ? "FML" : type,
                     attr(attrs, "MixinConfigs") != null || attr(attrs, "MixinConnector") != null,
-                    "true".equalsIgnoreCase(attr(attrs, "ForceLoadAsMod")) && "org.spongepowered.asm.launch.MixinTweaker".equals(tweak),
-                    attr(attrs, "FMLCorePluginContainsFMLMod") != null, attr(attrs, "FMLCorePlugin"), tweak);
+                    "true".equalsIgnoreCase(attr(attrs, "ForceLoadAsMod"))
+                            && "org.spongepowered.asm.launch.MixinTweaker".equals(tweak),
+                    attr(attrs, "FMLCorePluginContainsFMLMod") != null,
+                    attr(attrs, "FMLCorePlugin"),
+                    tweak);
         }
     }
 
-    private static String attr(Attributes attrs, String name) { return attrs == null ? null : attrs.getValue(name); }
+    private static String attr(Attributes attrs, String name) {
+        return attrs == null ? null : attrs.getValue(name);
+    }
 
     private static String manifestModId(Attributes attrs) {
         String tweak = attr(attrs, "TweakClass");
-        if ("optifine.OptiFineForgeTweaker".equals(tweak)) return "optifine";
-        if ("net.jan.moddirector.launchwrapper.ModDirectorTweaker".equals(tweak)) return "moddirector";
-        if ("git.jbredwards.jsonpaintings.mod.asm.ASMHandler".equals(attr(attrs, "FMLCorePlugin"))) return "jsonpaintings";
+        if ("optifine.OptiFineForgeTweaker".equals(tweak)) {
+            return "optifine";
+        }
+        if ("net.jan.moddirector.launchwrapper.ModDirectorTweaker".equals(tweak)) {
+            return "moddirector";
+        }
+        if ("git.jbredwards.jsonpaintings.mod.asm.ASMHandler".equals(attr(attrs, "FMLCorePlugin"))) {
+            return "jsonpaintings";
+        }
         return null;
     }
 
-    private record EarlyScanner(byte[][] patterns, boolean disableMeta, boolean cache, Map<String, DiscoveryDiskCache.Entry> old) {
+    private record EarlyScanner(
+            byte[][] patterns, boolean disableMeta, boolean cache, Map<String, DiscoveryDiskCache.Entry> old) {
         Scanned scan(File file) {
             Path path = file.toPath();
             try {
                 byte[] meta;
                 String hash;
-                // Pin the hash input before opening the JarFile, but don't read it for signed archives.
+                // Pin the hash input before opening the JarFile, but never cache signed archives on disk:
+                // signed archives are live-verified on worker threads via JarFile(file, true) on every launch.
                 try (InputStream raw = cache ? Files.newInputStream(path) : null;
-                     JarFile jar = new JarFile(file)) {
-                    if (hasSignatureMetadata(jar)) return null;
+                        JarFile jar = new JarFile(file)) {
                     Path metaFile = Path.of(file.getPath() + ".meta");
                     meta = !disableMeta && Files.isRegularFile(metaFile) ? Files.readAllBytes(metaFile) : null;
-                    if (raw == null) return new Scanned(file, null, "", null, read(jar, meta));
+                    if (hasSignatureMetadata(jar)) {
+                        return new Scanned(file, null, "", null, read(jar, meta));
+                    }
+                    if (raw == null) {
+                        return new Scanned(file, null, "", null, read(jar, meta));
+                    }
                     hash = RuntimeDiskCaches.discoveryHash(path, raw);
                 }
                 String metaHash = meta == null ? "" : Sha256.of(meta);
                 var hit = old.get(file.getPath());
-                if (hit != null && hit.archiveHash().equals(hash) && hit.metaHash().equals(metaHash)) {
+                if (hit != null
+                        && hit.archiveHash().equals(hash)
+                        && hit.metaHash().equals(metaHash)) {
                     return new Scanned(file, hash, metaHash, hit, null);
                 }
-                // The file may have changed since the signature check. Open the cold-scan JarFile between the two hashes.
+                // The file may have changed since the signature check. Open the cold-scan JarFile between the two
+                // hashes.
                 try (JarFile jar = new JarFile(file)) {
-                    if (hasSignatureMetadata(jar)) return null;
+                    if (hasSignatureMetadata(jar)) {
+                        return new Scanned(file, null, "", null, read(jar, meta));
+                    }
                     JarInput input = read(jar, meta);
-                    if (!hash.equals(Sha256.of(path))) return null;
+                    if (!hash.equals(Sha256.of(path))) {
+                        return null;
+                    }
                     return new Scanned(file, hash, metaHash, null, input);
                 }
             } catch (IOException | RuntimeException e) {
@@ -311,20 +378,30 @@ public final class ModDiscoveryRuntimeHelper {
             Manifest manifest = meta == null ? jar.getManifest() : new Manifest(new ByteArrayInputStream(meta));
             Attributes attrs = manifest == null ? null : manifest.getMainAttributes();
             String known = manifestModId(attrs);
-            if (known != null) return new JarInput(attrs, known, null, List.of());
+            if (known != null) {
+                return new JarInput(attrs, known, null, List.of());
+            }
             byte[] metadata = null;
             ZipEntry info = jar.getEntry("mcmod.info");
-            if (info != null) try (var in = jar.getInputStream(info)) { metadata = in.readAllBytes(); }
+            if (info != null) {
+                try (var in = jar.getInputStream(info)) {
+                    metadata = in.readAllBytes();
+                }
+            }
             List<byte[]> candidates = new ArrayList<>();
             if (patterns.length != 0) {
                 var entries = jar.entries();
                 while (entries.hasMoreElements()) {
                     var entry = entries.nextElement();
-                    if (entry.isDirectory() || !entry.getName().endsWith(".class")) continue;
+                    if (entry.isDirectory() || !entry.getName().endsWith(".class")) {
+                        continue;
+                    }
                     try (var in = jar.getInputStream(entry)) {
                         int len = readEntryIntoThreadBuffer(in, entry.getSize());
                         byte[] buf = READ_BUFFER.get();
-                        if (matchesAnyPattern(buf, len, patterns)) candidates.add(Arrays.copyOf(buf, len));
+                        if (matchesAnyPattern(buf, len, patterns)) {
+                            candidates.add(Arrays.copyOf(buf, len));
+                        }
                     }
                 }
             }
@@ -336,10 +413,17 @@ public final class ModDiscoveryRuntimeHelper {
         var entries = jar.entries();
         while (entries.hasMoreElements()) {
             String name = entries.nextElement().getName();
-            if (!name.regionMatches(true, 0, "META-INF/", 0, 9) || name.indexOf('/', 9) >= 0) continue;
+            if (!name.regionMatches(true, 0, "META-INF/", 0, 9) || name.indexOf('/', 9) >= 0) {
+                continue;
+            }
             String leaf = name.substring(9).toUpperCase(Locale.ROOT);
-            if (leaf.startsWith("SIG-") || leaf.endsWith(".SF") || leaf.endsWith(".RSA")
-                    || leaf.endsWith(".DSA") || leaf.endsWith(".EC")) return true;
+            if (leaf.startsWith("SIG-")
+                    || leaf.endsWith(".SF")
+                    || leaf.endsWith(".RSA")
+                    || leaf.endsWith(".DSA")
+                    || leaf.endsWith(".EC")) {
+                return true;
+            }
         }
         return false;
     }
@@ -350,8 +434,11 @@ public final class ModDiscoveryRuntimeHelper {
         int i = 0;
         for (String descriptor : descriptors) {
             var bytes = new ByteArrayOutputStream();
-            try (var out = new DataOutputStream(bytes)) { out.writeUTF(descriptor); }
-            catch (IOException impossible) { throw new IllegalArgumentException(descriptor, impossible); }
+            try (var out = new DataOutputStream(bytes)) {
+                out.writeUTF(descriptor);
+            } catch (IOException impossible) {
+                throw new IllegalArgumentException(descriptor, impossible);
+            }
             patterns[i++] = bytes.toByteArray();
         }
         return patterns;
@@ -407,10 +494,14 @@ public final class ModDiscoveryRuntimeHelper {
         }
         if (classpathUrls != null) {
             for (URL url : classpathUrls) {
-                if (url == null) continue;
+                if (url == null) {
+                    continue;
+                }
                 try {
                     URI uri = url.toURI();
-                    if (!"file".equalsIgnoreCase(uri.getScheme())) continue;
+                    if (!"file".equalsIgnoreCase(uri.getScheme())) {
+                        continue;
+                    }
                     File abs = new File(uri).getAbsoluteFile();
                     if (isArchiveFile(abs)) {
                         files.add(abs);
@@ -454,7 +545,9 @@ public final class ModDiscoveryRuntimeHelper {
 
         List<File> jarFiles = new ArrayList<>(candidates.size());
         for (Object c : candidates) {
-            if (c == null) continue;
+            if (c == null) {
+                continue;
+            }
             try {
                 if (sourceTypeField.get(c) == jarContainerTypeEnum) {
                     File f = (File) getModContainerMethod.invoke(c);
@@ -468,6 +561,9 @@ public final class ModDiscoveryRuntimeHelper {
         }
         if (jarFiles.isEmpty()) {
             return;
+        }
+        if (jarFiles.size() > 1) {
+            jarFiles.sort((a, b) -> Long.compare(b.length(), a.length()));
         }
 
         var store = RuntimeDiskCaches.discovery();
@@ -496,11 +592,14 @@ public final class ModDiscoveryRuntimeHelper {
             TurboConfig.warn("Parallel JAR discovery failed; falling back to sequential", t);
         } finally {
             pool.shutdownNow();
-            if (store != null) store.cache().clearResidentBytes();
+            if (store != null) {
+                store.cache().clearResidentBytes();
+            }
         }
         if (TurboConfig.isDebug()) {
             long ms = (System.nanoTime() - startNs) / 1_000_000L;
-            TurboConfig.debugLog("Pre-scanned " + PRE_SCANNED.size() + " mod JARs on " + threads + " threads in " + ms + " ms");
+            TurboConfig.debugLog(
+                    "Pre-scanned " + PRE_SCANNED.size() + " mod JARs on " + threads + " threads in " + ms + " ms");
         }
     }
 
@@ -518,7 +617,7 @@ public final class ModDiscoveryRuntimeHelper {
 
     static PreScannedJar scanSingleJar(File file, ForgeDiscoveryReader reader, DiscoveryClassCache.Store store) {
         try (JarFile jar = new JarFile(file)) {
-            if (hasSignatureMetadata(jar)) return null;
+            boolean signed = hasSignatureMetadata(jar);
             ZipEntry modInfo = jar.getEntry("mcmod.info");
             Object metadata;
             if (modInfo != null) {
@@ -529,7 +628,9 @@ public final class ModDiscoveryRuntimeHelper {
                 metadata = reader.metadata(null, "");
             }
 
-            String key = store == null ? null : store.key(file.toPath());
+            // Signed JARs are live-verified on worker threads via JarFile(file, true) and never read from/written to
+            // disk cache.
+            String key = signed || store == null ? null : store.key(file.toPath());
             if (key != null) {
                 byte[] saved = store.cache().getForScan(key);
                 if (saved != null) {
@@ -555,13 +656,18 @@ public final class ModDiscoveryRuntimeHelper {
                     byte[] buf = READ_BUFFER.get();
                     parser = reader.parse(new ByteArrayInputStream(buf, 0, len));
                     if (headers != null) {
-                        try { headers.add(name, buf, len); }
-                        catch (IOException | RuntimeException unsupported) { headers = null; }
+                        try {
+                            headers.add(name, buf, len);
+                        } catch (IOException | RuntimeException unsupported) {
+                            headers = null;
+                        }
                     }
                 }
                 entries.add(new ParsedEntry(name, parser));
             }
-            if (headers != null && key.equals(store.key(file.toPath()))) store.cache().putOwned(key, headers.finish());
+            if (headers != null && key.equals(store.key(file.toPath()))) {
+                store.cache().putOwned(key, headers.finish());
+            }
             return new PreScannedJar(metadata, entries);
         } catch (Throwable t) {
             // Fall back to standard sequential JarDiscoverer error handling for this JAR

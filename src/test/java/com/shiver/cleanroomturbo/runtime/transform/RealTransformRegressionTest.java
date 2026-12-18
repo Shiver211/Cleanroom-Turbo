@@ -1,5 +1,16 @@
 package com.shiver.cleanroomturbo.runtime.transform;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import com.shiver.cleanroomturbo.patch.classloader.ActualClassLoaderPatcher;
 import com.shiver.cleanroomturbo.patch.transform.AccessTransformerPatcher;
 import com.shiver.cleanroomturbo.patch.transform.DeobfuscationPatcher;
@@ -8,11 +19,6 @@ import com.shiver.cleanroomturbo.patch.transform.SoundTransformerPatcher;
 import com.shiver.cleanroomturbo.runtime.bytecode.DeobfRuntimeHelper;
 import com.shiver.cleanroomturbo.runtime.integration.RealJarPatchVerificationTest;
 import com.shiver.cleanroomturbo.runtime.integration.TestClassLoader;
-
-import org.junit.jupiter.api.Test;
-import org.objectweb.asm.*;
-import org.objectweb.asm.tree.ClassNode;
-
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.Arrays;
@@ -21,11 +27,15 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
-
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.ClassNode;
 
 class RealTransformRegressionTest implements Opcodes {
-    @Test void cachesOnlyAuditedImplementationAtItsOwnCallSiteWithDetachedBytes() throws Exception {
+    @Test
+    void cachesOnlyAuditedImplementationAtItsOwnCallSiteWithDetachedBytes() throws Exception {
         try (var game = RealJarPatchVerificationTest.gameLibraries()) {
             var patcher = new SoundTransformerPatcher();
             byte[] original = classBytes(game, patcher.targetInternalName());
@@ -39,7 +49,8 @@ class RealTransformRegressionTest implements Opcodes {
             memo.setAccessible(true);
 
             String target = "paulscode.sound.Source";
-            byte[] input = source("first"), expected = (byte[]) baselineRun.invoke(baseline, target, target, input);
+            byte[] input = source("first");
+            byte[] expected = (byte[]) baselineRun.invoke(baseline, target, target, input);
             assertSame(input, run.invoke(patched, "other", "other", input));
             assertNull(memo.get(patched));
             byte[] first = (byte[]) run.invoke(patched, target, target, input);
@@ -68,42 +79,63 @@ class RealTransformRegressionTest implements Opcodes {
             var woven = new ClassNode();
             new ClassReader(original).accept(woven, 0);
             woven.sourceFile = "another-implementation.java";
-            var out = new ClassWriter(0); woven.accept(out);
+            var out = new ClassWriter(0);
+            woven.accept(out);
             assertNull(patcher.patch(game, out.toByteArray()));
         }
     }
 
-    @Test void patchedFoundationMethodAlwaysInvokesInstalledHolderAndNeverRetriesIt() throws Exception {
+    @Test
+    void patchedFoundationMethodAlwaysInvokesInstalledHolderAndNeverRetriesIt() throws Exception {
         try (var game = RealJarPatchVerificationTest.gameLibraries()) {
             var patcher = new ActualClassLoaderPatcher();
             var patched = new ClassNode();
             new ClassReader(patcher.patch(game, classBytes(game, patcher.targetInternalName()))).accept(patched, 0);
-            var method = patched.methods.stream().filter(m -> "runTransformers".equals(m.name)).findFirst().orElseThrow();
-            // Execute the real patched method without bootstrapping a Minecraft instance. Keep its holder field and ABI.
+            var method = patched.methods.stream()
+                    .filter(m -> "runTransformers".equals(m.name))
+                    .findFirst()
+                    .orElseThrow();
+            // Execute the real patched method without bootstrapping a Minecraft instance. Keep its holder field and
+            // ABI.
             var shell = new ClassWriter(0);
             shell.visit(patched.version, ACC_PUBLIC, patched.name, null, "java/lang/Object", null);
             String holderName = "top/outlands/foundation/boot/TransformerHolder";
-            shell.visitField(ACC_PUBLIC | ACC_STATIC, "transformerHolder", "L" + holderName + ";", null, null).visitEnd();
+            shell.visitField(ACC_PUBLIC | ACC_STATIC, "transformerHolder", "L" + holderName + ";", null, null)
+                    .visitEnd();
             var ctor = shell.visitMethod(ACC_PUBLIC, "<init>", "()V", null, null);
-            ctor.visitCode(); ctor.visitVarInsn(ALOAD, 0); ctor.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
-            ctor.visitInsn(RETURN); ctor.visitMaxs(1, 1); ctor.visitEnd();
-            method.access = ACC_PUBLIC; method.accept(shell);
+            ctor.visitCode();
+            ctor.visitVarInsn(ALOAD, 0);
+            ctor.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+            ctor.visitInsn(RETURN);
+            ctor.visitMaxs(1, 1);
+            ctor.visitEnd();
+            method.access = ACC_PUBLIC;
+            method.accept(shell);
             var hostClass = new TestClassLoader(game).define(shell.toByteArray());
             var host = hostClass.getConstructor().newInstance();
-            var holder = game.loadClass(holderName.replace('/', '.')).getConstructor().newInstance();
+            var holder = game.loadClass(holderName.replace('/', '.'))
+                    .getConstructor()
+                    .newInstance();
             hostClass.getField("transformerHolder").set(null, holder);
             var fn = holder.getClass().getField("runTransformersFunction");
             var calls = new AtomicInteger();
             var failure = new IllegalStateException("do not retry");
-            fn.set(holder, Proxy.newProxyInstance(game, new Class<?>[]{fn.getType()}, (ignored, m, args) -> {
-                if (calls.incrementAndGet() == 2) throw failure;
-                byte[] bytes = (byte[]) args[2]; bytes[0]++; return bytes;
+            fn.set(holder, Proxy.newProxyInstance(game, new Class<?>[] {fn.getType()}, (ignored, m, args) -> {
+                if (calls.incrementAndGet() == 2) {
+                    throw failure;
+                }
+                byte[] bytes = (byte[]) args[2];
+                bytes[0]++;
+                return bytes;
             }));
             var run = hostClass.getMethod(method.name, String.class, String.class, byte[].class);
             byte[] bytes = {2};
             assertSame(bytes, run.invoke(host, "n", "N", bytes));
             assertEquals(3, bytes[0]);
-            assertSame(failure, assertThrows(InvocationTargetException.class, () -> run.invoke(host, "n", "N", bytes)).getCause());
+            assertSame(
+                    failure,
+                    assertThrows(InvocationTargetException.class, () -> run.invoke(host, "n", "N", bytes))
+                            .getCause());
             assertEquals(2, calls.get());
         }
     }
@@ -128,38 +160,49 @@ class RealTransformRegressionTest implements Opcodes {
                 if (c == null) {
                     c = defineClass(name, patchedTarget, 0, patchedTarget.length);
                 }
-                if (resolve) resolveClass(c);
+                if (resolve) {
+                    resolveClass(c);
+                }
                 return c;
             }
             if (name.startsWith(targetBinaryName + "$")) {
                 Class<?> c = findLoadedClass(name);
                 if (c == null) {
                     try (var in = backing.getResourceAsStream(name.replace('.', '/') + ".class")) {
-                        if (in == null) throw new ClassNotFoundException(name);
+                        if (in == null) {
+                            throw new ClassNotFoundException(name);
+                        }
                         byte[] b = in.readAllBytes();
                         c = defineClass(name, b, 0, b.length);
                     } catch (Exception e) {
                         throw new ClassNotFoundException(name, e);
                     }
                 }
-                if (resolve) resolveClass(c);
+                if (resolve) {
+                    resolveClass(c);
+                }
                 return c;
             }
             return super.loadClass(name, resolve);
         }
     }
 
-    @Test void accessTransformerMemoizesPerInstanceAndInvalidatesOnModifierChange() throws Exception {
+    @Test
+    void accessTransformerMemoizesPerInstanceAndInvalidatesOnModifierChange() throws Exception {
         try (var game = RealJarPatchVerificationTest.gameLibraries()) {
             var patcher = new AccessTransformerPatcher();
             byte[] original = classBytes(game, patcher.targetInternalName());
-            var patchedLoader = new PatchedTargetLoader(game, patcher.targetInternalName(), patcher.patch(game, original));
-            var patchedClass = patchedLoader.loadClass(patcher.targetInternalName().replace('/', '.'));
+            var patchedLoader =
+                    new PatchedTargetLoader(game, patcher.targetInternalName(), patcher.patch(game, original));
+            var patchedClass =
+                    patchedLoader.loadClass(patcher.targetInternalName().replace('/', '.'));
             var ctor = patchedClass.getDeclaredConstructor(Class.class);
             ctor.setAccessible(true);
-            var processAT = patchedClass.getDeclaredMethod("processATFile", game.loadClass("com.google.common.io.CharSource"));
+            var processAT =
+                    patchedClass.getDeclaredMethod("processATFile", game.loadClass("com.google.common.io.CharSource"));
             processAT.setAccessible(true);
-            var wrapCharSource = game.loadClass("com.google.common.io.CharSource").getMethod("wrap", CharSequence.class);
+            var wrapCharSource =
+                    game.loadClass("com.google.common.io.CharSource").getMethod("wrap", CharSequence.class);
             var run = patchedClass.getMethod("transform", String.class, String.class, byte[].class);
             var memoField = patchedClass.getDeclaredField("ct$atMemo");
             memoField.setAccessible(true);
@@ -180,9 +223,13 @@ class RealTransformRegressionTest implements Opcodes {
             assertNotNull(cache1);
             assertNull(memoField.get(at2));
 
-            var afterRule = new TransformSnapshotCache.RuleState[]{
-                    new TransformSnapshotCache.RuleState("f1", "", ACC_PUBLIC, false, false, false, ACC_PRIVATE, ACC_PUBLIC)};
-            assertArrayEquals(first, TransformSnapshotCache.lookup((TransformSnapshotCache) cache1, "example.AtTarget", input, afterRule));
+            var afterRule = new TransformSnapshotCache.RuleState[] {
+                new TransformSnapshotCache.RuleState("f1", "", ACC_PUBLIC, false, false, false, ACC_PRIVATE, ACC_PUBLIC)
+            };
+            assertArrayEquals(
+                    first,
+                    TransformSnapshotCache.lookup(
+                            (TransformSnapshotCache) cache1, "example.AtTarget", input, afterRule));
 
             // Mutating returned array must not corrupt cache
             byte[] firstCopy = first.clone();
@@ -215,10 +262,15 @@ class RealTransformRegressionTest implements Opcodes {
             assertEquals(ACC_PUBLIC, fieldAccess(recomputed, "f1"));
             assertEquals(ACC_PUBLIC, fieldAccess(recomputed, "f2"));
 
-            processAT.invoke(at1, wrapCharSource.invoke(null, "public+f example.AtTarget f1\npublic-f example.AtTarget f1\n"));
-            assertEquals(ACC_PUBLIC, fieldAccess((byte[]) run.invoke(at1, "example.AtTarget", "example.AtTarget", input), "f1"));
+            processAT.invoke(
+                    at1, wrapCharSource.invoke(null, "public+f example.AtTarget f1\npublic-f example.AtTarget f1\n"));
+            assertEquals(
+                    ACC_PUBLIC,
+                    fieldAccess((byte[]) run.invoke(at1, "example.AtTarget", "example.AtTarget", input), "f1"));
             Collections.swap(rules, rules.size() - 1, rules.size() - 2);
-            assertEquals(ACC_PUBLIC | ACC_FINAL, fieldAccess((byte[]) run.invoke(at1, "example.AtTarget", "example.AtTarget", input), "f1"));
+            assertEquals(
+                    ACC_PUBLIC | ACC_FINAL,
+                    fieldAccess((byte[]) run.invoke(at1, "example.AtTarget", "example.AtTarget", input), "f1"));
 
             // Woven/non-stock AccessTransformer is ignored
             var woven = new ClassNode();
@@ -230,12 +282,15 @@ class RealTransformRegressionTest implements Opcodes {
         }
     }
 
-    @Test void eventSubscriberPreservesForgeStackRepairAndPrivateFailure() throws Exception {
+    @Test
+    void eventSubscriberPreservesForgeStackRepairAndPrivateFailure() throws Exception {
         try (var game = RealJarPatchVerificationTest.gameLibraries()) {
             var patcher = new FmlTransformerPatcher.SubscriberPatcher();
             byte[] original = classBytes(game, patcher.targetInternalName());
-            var patchedLoader = new PatchedTargetLoader(game, patcher.targetInternalName(), patcher.patch(game, original));
-            var patchedClass = patchedLoader.loadClass(patcher.targetInternalName().replace('/', '.'));
+            var patchedLoader =
+                    new PatchedTargetLoader(game, patcher.targetInternalName(), patcher.patch(game, original));
+            var patchedClass =
+                    patchedLoader.loadClass(patcher.targetInternalName().replace('/', '.'));
             var instance = patchedClass.getConstructor().newInstance();
             var run = patchedClass.getMethod("transform", String.class, String.class, byte[].class);
 
@@ -253,12 +308,18 @@ class RealTransformRegressionTest implements Opcodes {
                 byte[] expected = (byte[]) stockRun.invoke(stock, "example.SubTarget", "example.SubTarget", raw);
                 assertArrayEquals(expected, fixed);
                 Arrays.fill(fixed, (byte) 0);
-                assertArrayEquals(expected, (byte[]) run.invoke(instance, "example.SubTarget", "example.SubTarget", raw.clone()));
+                assertArrayEquals(
+                        expected, (byte[]) run.invoke(instance, "example.SubTarget", "example.SubTarget", raw.clone()));
             } finally {
                 DeobfRuntimeHelper.exitTransform(prevRaw);
             }
             // With no dispatcher scope, never assume that an already-public subscriber has valid max_stack.
-            assertEquals(1, readClass((byte[]) run.invoke(instance, "other", "other", edited)).methods.getFirst().maxStack);
+            assertEquals(
+                    1,
+                    readClass((byte[]) run.invoke(instance, "other", "other", edited))
+                            .methods
+                            .getFirst()
+                            .maxStack);
 
             // A descriptor in the pool is not necessarily a visible annotation; Forge returns the original array.
             var invisible = readClass(edited);
@@ -284,26 +345,31 @@ class RealTransformRegressionTest implements Opcodes {
 
             // Private @SubscribeEvent method must still throw the original RuntimeException
             byte[] privMethod = subscriberClass(ACC_PUBLIC, ACC_PRIVATE);
-            var ex = assertThrows(InvocationTargetException.class,
+            var ex = assertThrows(
+                    InvocationTargetException.class,
                     () -> run.invoke(instance, "example.PrivSub", "example.PrivSub", privMethod));
             assertInstanceOf(RuntimeException.class, ex.getCause());
             assertTrue(ex.getCause().getMessage().contains("Cannot apply @SubscribeEvent to private method"));
         }
     }
 
-    @Test void transformCacheEnforcesBudgetsAndReturnsDetachedResults() {
+    @Test
+    void transformCacheEnforcesBudgetsAndReturnsDetachedResults() {
         var rules = TransformSnapshotCache.NO_RULES;
         var cache = new TransformSnapshotCache(2, 8);
-        byte[] a = {1}, b = {2}, c = {3}, output = {10};
+        byte[] a = {1};
+        byte[] b = {2};
+        byte[] c = {3};
+        byte[] output = {10};
         TransformSnapshotCache.store(cache, "a", a.clone(), output, rules, rules);
         output[0] = 20;
         TransformSnapshotCache.store(cache, "b", b.clone(), output, rules, rules);
         byte[] hit = TransformSnapshotCache.lookup(cache, "a", a, rules); // refresh a
-        assertArrayEquals(new byte[]{10}, hit);
+        assertArrayEquals(new byte[] {10}, hit);
         hit[0] = 99;
         TransformSnapshotCache.store(cache, "c", c.clone(), output, rules, rules);
         assertNull(TransformSnapshotCache.lookup(cache, "b", b, rules));
-        assertArrayEquals(new byte[]{10}, TransformSnapshotCache.lookup(cache, "a", a, rules));
+        assertArrayEquals(new byte[] {10}, TransformSnapshotCache.lookup(cache, "a", a, rules));
         byte[] large = {1, 2, 3, 4};
         TransformSnapshotCache.store(cache, "large", large.clone(), large, rules, rules);
         assertNull(TransformSnapshotCache.lookup(cache, "a", a, rules)); // 8 bytes fills the byte budget
@@ -311,18 +377,24 @@ class RealTransformRegressionTest implements Opcodes {
         assertArrayEquals(large, TransformSnapshotCache.lookup(cache, "large", large, rules));
     }
 
-    @Test void deobfUsesCurrentParentMappingsForIdenticalChildBytes() throws Exception {
+    @Test
+    void deobfUsesCurrentParentMappingsForIdenticalChildBytes() throws Exception {
         try (var game = RealJarPatchVerificationTest.gameLibraries()) {
             var launch = game.loadClass("net.minecraft.launchwrapper.Launch");
             launch.getField("blackboard").set(null, new HashMap<>(Map.of("fml.deobfuscatedEnvironment", false)));
             var patcher = new DeobfuscationPatcher.TransformerPatcher();
-            var t = new TestClassLoader(game).define(patcher.patch(game, classBytes(game, patcher.targetInternalName())))
-                    .getConstructor().newInstance();
+            var t = new TestClassLoader(game)
+                    .define(patcher.patch(game, classBytes(game, patcher.targetInternalName())))
+                    .getConstructor()
+                    .newInstance();
             var run = t.getClass().getMethod("transform", String.class, String.class, byte[].class);
-            var remapperClass = game.loadClass("net.minecraftforge.fml.common.asm.transformers.deobf.FMLDeobfuscatingRemapper");
+            var remapperClass =
+                    game.loadClass("net.minecraftforge.fml.common.asm.transformers.deobf.FMLDeobfuscatingRemapper");
             var remapper = remapperClass.getField("INSTANCE").get(null);
             @SuppressWarnings("unchecked")
-            var names = (Map<String, String>) game.loadClass("com.google.common.collect.HashBiMap").getMethod("create").invoke(null);
+            var names = (Map<String, String>) game.loadClass("com.google.common.collect.HashBiMap")
+                    .getMethod("create")
+                    .invoke(null);
             names.put("obf/Child", "mapped/Child");
             names.put("obf/Parent", "mapped/Parent");
             var methods = new HashMap<String, Map<String, String>>();
@@ -352,7 +424,8 @@ class RealTransformRegressionTest implements Opcodes {
         }
     }
 
-    @Test void emptySetupDisablesTheOldMappingState() {
+    @Test
+    void emptySetupDisablesTheOldMappingState() {
         byte[] bytes = namedClass("example/Safe", "value");
         DeobfRuntimeHelper.onSetup(null, Map.of("a", "mapped/A"), Map.of(), Map.of(), Map.of(), Map.of());
         assertTrue(DeobfRuntimeHelper.canSkipDeobf("example.Safe", bytes, false));
@@ -393,7 +466,8 @@ class RealTransformRegressionTest implements Opcodes {
         var cw = new ClassWriter(0);
         cw.visit(V1_8, clsAccess, "example/SubTarget", null, "java/lang/Object", null);
         var mv = cw.visitMethod(methodAccess, "onEvent", "()V", null, null);
-        mv.visitAnnotation("Lnet/minecraftforge/fml/common/eventhandler/SubscribeEvent;", true).visitEnd();
+        mv.visitAnnotation("Lnet/minecraftforge/fml/common/eventhandler/SubscribeEvent;", true)
+                .visitEnd();
         mv.visitCode();
         mv.visitInsn(usesStack ? ICONST_0 : NOP);
         mv.visitInsn(usesStack ? POP : NOP);
@@ -409,11 +483,19 @@ class RealTransformRegressionTest implements Opcodes {
     }
 
     private static int fieldAccess(byte[] bytes, String name) {
-        return readClass(bytes).fields.stream().filter(f -> name.equals(f.name)).findFirst().orElseThrow().access;
+        return readClass(bytes).fields.stream()
+                .filter(f -> name.equals(f.name))
+                .findFirst()
+                .orElseThrow()
+                .access;
     }
 
     private static int methodAccess(byte[] bytes, String name) {
-        return readClass(bytes).methods.stream().filter(m -> name.equals(m.name)).findFirst().orElseThrow().access;
+        return readClass(bytes).methods.stream()
+                .filter(m -> name.equals(m.name))
+                .findFirst()
+                .orElseThrow()
+                .access;
     }
 
     private static void setField(Class<?> cls, Object target, String name, Object value) throws Exception {
@@ -429,11 +511,15 @@ class RealTransformRegressionTest implements Opcodes {
     private static byte[] namedClass(String internalName, String field) {
         var cw = new ClassWriter(0);
         cw.visit(V1_8, ACC_PUBLIC, internalName, null, "java/lang/Object", null);
-        cw.visitField(ACC_PUBLIC, field, "B", null, null).visitEnd(); cw.visitEnd();
+        cw.visitField(ACC_PUBLIC, field, "B", null, null).visitEnd();
+        cw.visitEnd();
         return cw.toByteArray();
     }
 
     private static byte[] classBytes(ClassLoader loader, String name) throws Exception {
-        try (var in = loader.getResourceAsStream(name + ".class")) { assertNotNull(in); return in.readAllBytes(); }
+        try (var in = loader.getResourceAsStream(name + ".class")) {
+            assertNotNull(in);
+            return in.readAllBytes();
+        }
     }
 }

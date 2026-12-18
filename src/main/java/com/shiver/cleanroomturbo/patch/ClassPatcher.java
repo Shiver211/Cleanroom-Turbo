@@ -2,16 +2,14 @@ package com.shiver.cleanroomturbo.patch;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.runtime.bytecode.ClassFileScanner;
-
-import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.tree.ClassNode;
-
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashSet;
 import java.util.Set;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.ClassNode;
 
 /**
  * Contract and shared ASM helpers for bytecode class patchers.

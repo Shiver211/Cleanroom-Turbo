@@ -1,14 +1,15 @@
 package com.shiver.cleanroomturbo.agent;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import com.shiver.cleanroomturbo.patch.transform.DeobfuscationPatcher;
 import com.shiver.cleanroomturbo.patch.transform.TransformChainPatcher;
-
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.*;
-
 class TransformConfigTest {
-    @Test void diskSwitchesLeaveTheExistingInMemoryCacheEnabled() {
+    @Test
+    void diskSwitchesLeaveTheExistingInMemoryCacheEnabled() {
         boolean disk = TurboConfig.isDiskCacheEnabled();
         boolean raw = TurboConfig.isClassBytesDiskCacheEnabled();
         boolean transforms = TurboConfig.isTransformDiskCacheEnabled();
@@ -25,11 +26,13 @@ class TransformConfigTest {
             assertTrue(TurboConfig.isClassBytesDiskCacheEnabled());
             assertFalse(TurboConfig.isTransformDiskCacheEnabled());
         } finally {
-            TurboConfig.initFromAgentArgs("diskCache=" + disk + ",classBytesDiskCache=" + raw + ",transformDiskCache=" + transforms);
+            TurboConfig.initFromAgentArgs(
+                    "diskCache=" + disk + ",classBytesDiskCache=" + raw + ",transformDiskCache=" + transforms);
         }
     }
 
-    @Test void disablingDeobfDoesNotInstallHooksForTheTransformCache() {
+    @Test
+    void disablingDeobfDoesNotInstallHooksForTheTransformCache() {
         boolean previous = TurboConfig.isDeobfEnabled();
         try {
             TurboConfig.initFromAgentArgs("deobf=false");

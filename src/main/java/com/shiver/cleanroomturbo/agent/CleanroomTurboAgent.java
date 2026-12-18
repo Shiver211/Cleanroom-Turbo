@@ -1,5 +1,7 @@
 package com.shiver.cleanroomturbo.agent;
 
+import com.shiver.cleanroomturbo.runtime.cache.RuntimeDiskCaches;
+import com.shiver.cleanroomturbo.runtime.classloader.ArchiveResourceIndex;
 import java.lang.instrument.Instrumentation;
 
 /**
@@ -7,18 +9,20 @@ import java.lang.instrument.Instrumentation;
  */
 public final class CleanroomTurboAgent {
 
-    private CleanroomTurboAgent() {
-    }
+    private CleanroomTurboAgent() {}
 
     public static void premain(String agentArgs, Instrumentation instrumentation) {
         TurboConfig.initFromAgentArgs(agentArgs);
-        com.shiver.cleanroomturbo.runtime.cache.RuntimeDiskCaches.start();
+        RuntimeDiskCaches.start();
         instrumentation.addTransformer(new TurboClassFileTransformer(instrumentation), false);
-        if (TurboConfig.isDiskCacheEnabled()) Runtime.getRuntime().addShutdownHook(new Thread(
-                com.shiver.cleanroomturbo.runtime.cache.RuntimeDiskCaches::close, "CleanroomTurbo-disk-cache"));
-        if (TurboConfig.isClassloaderEnabled()) Runtime.getRuntime().addShutdownHook(new Thread(
-                com.shiver.cleanroomturbo.runtime.classloader.ArchiveResourceIndex::logClassCacheStats,
-                "CleanroomTurbo-cache-stats"));
+        if (TurboConfig.isDiskCacheEnabled()) {
+            Runtime.getRuntime().addShutdownHook(new Thread(RuntimeDiskCaches::close, "CleanroomTurbo-disk-cache"));
+        }
+        if (TurboConfig.isClassloaderEnabled()) {
+            Runtime.getRuntime()
+                    .addShutdownHook(
+                            new Thread(ArchiveResourceIndex::logClassCacheStats, "CleanroomTurbo-cache-stats"));
+        }
         TurboConfig.info("Initialized v" + getVersion()
                 + " [classloader=" + TurboConfig.isClassloaderEnabled()
                 + ", classBytesCache=" + TurboConfig.isClassBytesCacheEnabled()

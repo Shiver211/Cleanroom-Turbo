@@ -2,7 +2,6 @@ package com.shiver.cleanroomturbo.patch.mixin;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
-
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
@@ -12,9 +11,6 @@ import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
-import org.objectweb.asm.tree.JumpInsnNode;
-import org.objectweb.asm.tree.LabelNode;
-import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.VarInsnNode;
 
@@ -48,10 +44,15 @@ public final class MixinProcessorPatcher implements ClassPatcher, Opcodes {
         boolean hasLock = false;
         boolean hasCoprocessors = false;
         for (FieldNode fn : cn.fields) {
-            if ("configs".equals(fn.name)) hasConfigs = true;
-            else if ("errorState".equals(fn.name)) hasErrorState = true;
-            else if ("lock".equals(fn.name)) hasLock = true;
-            else if ("coprocessors".equals(fn.name)) hasCoprocessors = true;
+            if ("configs".equals(fn.name)) {
+                hasConfigs = true;
+            } else if ("errorState".equals(fn.name)) {
+                hasErrorState = true;
+            } else if ("lock".equals(fn.name)) {
+                hasLock = true;
+            } else if ("coprocessors".equals(fn.name)) {
+                hasCoprocessors = true;
+            }
         }
         if (!hasConfigs || !hasErrorState || !hasLock || !hasCoprocessors) {
             TurboConfig.warn("MixinProcessor field mismatch; skipping MixinProcessor patch");
@@ -111,15 +112,23 @@ public final class MixinProcessorPatcher implements ClassPatcher, Opcodes {
 
         // if (environment != MixinEnvironment.getCurrentEnvironment()) throw new MixinException(...)
         mv.visitVarInsn(ALOAD, 1);
-        mv.visitMethodInsn(INVOKESTATIC, "org/spongepowered/asm/mixin/MixinEnvironment",
-                "getCurrentEnvironment", "()Lorg/spongepowered/asm/mixin/MixinEnvironment;", false);
+        mv.visitMethodInsn(
+                INVOKESTATIC,
+                "org/spongepowered/asm/mixin/MixinEnvironment",
+                "getCurrentEnvironment",
+                "()Lorg/spongepowered/asm/mixin/MixinEnvironment;",
+                false);
         Label envOk = new Label();
         mv.visitJumpInsn(IF_ACMPEQ, envOk);
         mv.visitTypeInsn(NEW, "org/spongepowered/asm/mixin/throwables/MixinException");
         mv.visitInsn(DUP);
         mv.visitLdcInsn("Current environment must match the supplied environment");
-        mv.visitMethodInsn(INVOKESPECIAL, "org/spongepowered/asm/mixin/throwables/MixinException",
-                "<init>", "(Ljava/lang/String;)V", false);
+        mv.visitMethodInsn(
+                INVOKESPECIAL,
+                "org/spongepowered/asm/mixin/throwables/MixinException",
+                "<init>",
+                "(Ljava/lang/String;)V",
+                false);
         mv.visitInsn(ATHROW);
 
         // if (name == null || this.errorState) return false;
@@ -140,26 +149,39 @@ public final class MixinProcessorPatcher implements ClassPatcher, Opcodes {
         mv.visitVarInsn(ALOAD, 0);
         mv.visitVarInsn(ALOAD, 1);
         mv.visitVarInsn(ALOAD, 2);
-        mv.visitMethodInsn(INVOKESPECIAL, TARGET, "lockAndPrepare",
-                "(Lorg/spongepowered/asm/mixin/MixinEnvironment;Ljava/lang/String;)Z", false);
+        mv.visitMethodInsn(
+                INVOKESPECIAL,
+                TARGET,
+                "lockAndPrepare",
+                "(Lorg/spongepowered/asm/mixin/MixinEnvironment;Ljava/lang/String;)Z",
+                false);
         mv.visitInsn(POP);
 
         // try {
         mv.visitLabel(tryStart);
         // if (coprocessors.processingCouldTransform(name)) return true;
         mv.visitVarInsn(ALOAD, 0);
-        mv.visitFieldInsn(GETFIELD, TARGET, "coprocessors", "Lorg/spongepowered/asm/mixin/transformer/MixinCoprocessors;");
+        mv.visitFieldInsn(
+                GETFIELD, TARGET, "coprocessors", "Lorg/spongepowered/asm/mixin/transformer/MixinCoprocessors;");
         mv.visitVarInsn(ALOAD, 2);
-        mv.visitMethodInsn(INVOKEVIRTUAL, "org/spongepowered/asm/mixin/transformer/MixinCoprocessors",
-                "processingCouldTransform", "(Ljava/lang/String;)Z", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "org/spongepowered/asm/mixin/transformer/MixinCoprocessors",
+                "processingCouldTransform",
+                "(Ljava/lang/String;)Z",
+                false);
         Label checkIndex = new Label();
         mv.visitJumpInsn(IFEQ, checkIndex);
         mv.visitInsn(ICONST_1);
         mv.visitVarInsn(ISTORE, 3);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitFieldInsn(GETFIELD, TARGET, "lock", "Lorg/spongepowered/asm/util/ReEntranceLock;");
-        mv.visitMethodInsn(INVOKEVIRTUAL, "org/spongepowered/asm/util/ReEntranceLock",
-                "pop", "()Lorg/spongepowered/asm/util/ReEntranceLock;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "org/spongepowered/asm/util/ReEntranceLock",
+                "pop",
+                "()Lorg/spongepowered/asm/util/ReEntranceLock;",
+                false);
         mv.visitInsn(POP);
         mv.visitVarInsn(ILOAD, 3);
         mv.visitInsn(IRETURN);
@@ -176,16 +198,24 @@ public final class MixinProcessorPatcher implements ClassPatcher, Opcodes {
         mv.visitVarInsn(ALOAD, 0);
         mv.visitFieldInsn(GETFIELD, TARGET, EPOCH_FIELD, "I");
         mv.visitVarInsn(ALOAD, 2);
-        mv.visitMethodInsn(INVOKESTATIC, INDEX_CLASS, "matchesAnyConfig",
-                "(Ljava/lang/Object;Ljava/util/List;ILjava/lang/String;)Z", false);
+        mv.visitMethodInsn(
+                INVOKESTATIC,
+                INDEX_CLASS,
+                "matchesAnyConfig",
+                "(Ljava/lang/Object;Ljava/util/List;ILjava/lang/String;)Z",
+                false);
         mv.visitVarInsn(ISTORE, 3);
         // Re-check canUseIndex in case reflection disabled itself mid-call
         mv.visitMethodInsn(INVOKESTATIC, INDEX_CLASS, "canUseIndex", "()Z", false);
         mv.visitJumpInsn(IFEQ, fallbackLoops);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitFieldInsn(GETFIELD, TARGET, "lock", "Lorg/spongepowered/asm/util/ReEntranceLock;");
-        mv.visitMethodInsn(INVOKEVIRTUAL, "org/spongepowered/asm/util/ReEntranceLock",
-                "pop", "()Lorg/spongepowered/asm/util/ReEntranceLock;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "org/spongepowered/asm/util/ReEntranceLock",
+                "pop",
+                "()Lorg/spongepowered/asm/util/ReEntranceLock;",
+                false);
         mv.visitInsn(POP);
         mv.visitVarInsn(ILOAD, 3);
         mv.visitInsn(IRETURN);
@@ -206,13 +236,21 @@ public final class MixinProcessorPatcher implements ClassPatcher, Opcodes {
         mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Iterator", "next", "()Ljava/lang/Object;", true);
         mv.visitTypeInsn(CHECKCAST, "org/spongepowered/asm/mixin/transformer/MixinConfig");
         mv.visitVarInsn(ALOAD, 2);
-        mv.visitMethodInsn(INVOKEVIRTUAL, "org/spongepowered/asm/mixin/transformer/MixinConfig",
-                "packageMatch", "(Ljava/lang/String;)Z", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "org/spongepowered/asm/mixin/transformer/MixinConfig",
+                "packageMatch",
+                "(Ljava/lang/String;)Z",
+                false);
         mv.visitJumpInsn(IFEQ, loop1);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitFieldInsn(GETFIELD, TARGET, "lock", "Lorg/spongepowered/asm/util/ReEntranceLock;");
-        mv.visitMethodInsn(INVOKEVIRTUAL, "org/spongepowered/asm/util/ReEntranceLock",
-                "pop", "()Lorg/spongepowered/asm/util/ReEntranceLock;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "org/spongepowered/asm/util/ReEntranceLock",
+                "pop",
+                "()Lorg/spongepowered/asm/util/ReEntranceLock;",
+                false);
         mv.visitInsn(POP);
         mv.visitInsn(ICONST_1);
         mv.visitInsn(IRETURN);
@@ -232,13 +270,21 @@ public final class MixinProcessorPatcher implements ClassPatcher, Opcodes {
         mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Iterator", "next", "()Ljava/lang/Object;", true);
         mv.visitTypeInsn(CHECKCAST, "org/spongepowered/asm/mixin/transformer/MixinConfig");
         mv.visitVarInsn(ALOAD, 2);
-        mv.visitMethodInsn(INVOKEVIRTUAL, "org/spongepowered/asm/mixin/transformer/MixinConfig",
-                "hasMixinsFor", "(Ljava/lang/String;)Z", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "org/spongepowered/asm/mixin/transformer/MixinConfig",
+                "hasMixinsFor",
+                "(Ljava/lang/String;)Z",
+                false);
         mv.visitJumpInsn(IFEQ, loop2);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitFieldInsn(GETFIELD, TARGET, "lock", "Lorg/spongepowered/asm/util/ReEntranceLock;");
-        mv.visitMethodInsn(INVOKEVIRTUAL, "org/spongepowered/asm/util/ReEntranceLock",
-                "pop", "()Lorg/spongepowered/asm/util/ReEntranceLock;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "org/spongepowered/asm/util/ReEntranceLock",
+                "pop",
+                "()Lorg/spongepowered/asm/util/ReEntranceLock;",
+                false);
         mv.visitInsn(POP);
         mv.visitInsn(ICONST_1);
         mv.visitInsn(IRETURN);
@@ -247,8 +293,12 @@ public final class MixinProcessorPatcher implements ClassPatcher, Opcodes {
         mv.visitLabel(tryEnd);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitFieldInsn(GETFIELD, TARGET, "lock", "Lorg/spongepowered/asm/util/ReEntranceLock;");
-        mv.visitMethodInsn(INVOKEVIRTUAL, "org/spongepowered/asm/util/ReEntranceLock",
-                "pop", "()Lorg/spongepowered/asm/util/ReEntranceLock;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "org/spongepowered/asm/util/ReEntranceLock",
+                "pop",
+                "()Lorg/spongepowered/asm/util/ReEntranceLock;",
+                false);
         mv.visitInsn(POP);
         mv.visitInsn(ICONST_0);
         mv.visitInsn(IRETURN);
@@ -258,8 +308,12 @@ public final class MixinProcessorPatcher implements ClassPatcher, Opcodes {
         mv.visitVarInsn(ASTORE, 5);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitFieldInsn(GETFIELD, TARGET, "lock", "Lorg/spongepowered/asm/util/ReEntranceLock;");
-        mv.visitMethodInsn(INVOKEVIRTUAL, "org/spongepowered/asm/util/ReEntranceLock",
-                "pop", "()Lorg/spongepowered/asm/util/ReEntranceLock;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "org/spongepowered/asm/util/ReEntranceLock",
+                "pop",
+                "()Lorg/spongepowered/asm/util/ReEntranceLock;",
+                false);
         mv.visitInsn(POP);
         mv.visitVarInsn(ALOAD, 5);
         mv.visitInsn(ATHROW);

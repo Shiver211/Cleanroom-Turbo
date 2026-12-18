@@ -2,39 +2,63 @@ package com.shiver.cleanroomturbo.runtime.discovery;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.runtime.discovery.ModDiscoveryRuntimeHelper.EarlyScannedJar;
-
-import java.io.*;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.jar.Attributes;
 
 /** Only unsigned archives with content fingerprints are eligible for this format. */
 final class DiscoveryDiskCache {
     static final String FILE_NAME = "early-discovery.cache";
-    private static final int MAGIC = 0x43544431, VERSION = 2;
+    private static final int MAGIC = 0x43544431;
+    private static final int VERSION = 2;
 
     record Entry(String archiveHash, String metaHash, EarlyScannedJar data) {}
 
     private DiscoveryDiskCache() {}
 
     static Map<String, Entry> load(Path file, String descriptors) {
-        if (file == null || !Files.isRegularFile(file)) return Map.of();
+        if (file == null || !Files.isRegularFile(file)) {
+            return Map.of();
+        }
         try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
-            if (in.readInt() != MAGIC || in.readInt() != VERSION || !descriptors.equals(in.readUTF())) return Map.of();
+            if (in.readInt() != MAGIC || in.readInt() != VERSION || !descriptors.equals(in.readUTF())) {
+                return Map.of();
+            }
             Map<String, Entry> records = new HashMap<>();
             for (int i = count(in); i > 0; i--) {
-                String path = in.readUTF(), archiveHash = in.readUTF(), metaHash = in.readUTF();
+                String path = in.readUTF();
+                String archiveHash = in.readUTF();
+                String metaHash = in.readUTF();
                 Attributes attrs = null;
                 if (in.readBoolean()) {
                     attrs = new Attributes();
-                    for (int n = count(in); n > 0; n--) attrs.putValue(in.readUTF(), in.readUTF());
+                    for (int n = count(in); n > 0; n--) {
+                        attrs.putValue(in.readUTF(), in.readUTF());
+                    }
                 }
                 List<String> ids = new ArrayList<>();
-                for (int n = count(in); n > 0; n--) ids.add(in.readUTF());
-                var data = new EarlyScannedJar(attrs, List.copyOf(ids), in.readUTF(), in.readBoolean(),
-                        in.readBoolean(), in.readBoolean(), readNullable(in), readNullable(in));
+                for (int n = count(in); n > 0; n--) {
+                    ids.add(in.readUTF());
+                }
+                var data = new EarlyScannedJar(
+                        attrs,
+                        List.copyOf(ids),
+                        in.readUTF(),
+                        in.readBoolean(),
+                        in.readBoolean(),
+                        in.readBoolean(),
+                        readNullable(in),
+                        readNullable(in));
                 records.put(path, new Entry(archiveHash, metaHash, data));
             }
             return records;
@@ -69,7 +93,9 @@ final class DiscoveryDiskCache {
                             }
                         }
                         out.writeInt(data.modIds.size());
-                        for (String id : data.modIds) out.writeUTF(id);
+                        for (String id : data.modIds) {
+                            out.writeUTF(id);
+                        }
                         out.writeUTF(data.modType);
                         out.writeBoolean(data.hasMixins);
                         out.writeBoolean(data.forceLoadAsMod);
@@ -90,7 +116,9 @@ final class DiscoveryDiskCache {
 
     private static int count(DataInputStream in) throws IOException {
         int n = in.readInt();
-        if (n < 0 || n > 100_000) throw new IOException("Invalid discovery cache count: " + n);
+        if (n < 0 || n > 100_000) {
+            throw new IOException("Invalid discovery cache count: " + n);
+        }
         return n;
     }
 
@@ -100,6 +128,8 @@ final class DiscoveryDiskCache {
 
     private static void writeNullable(DataOutputStream out, String s) throws IOException {
         out.writeBoolean(s != null);
-        if (s != null) out.writeUTF(s);
+        if (s != null) {
+            out.writeUTF(s);
+        }
     }
 }

@@ -1,21 +1,187 @@
 package com.shiver.cleanroomturbo.runtime.resource;
 
+import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.IOException;
+import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Collections;
+import java.util.EnumSet;
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
  * Runtime helpers for Minecraft client resource management
- * ({@code FallbackResourceManager}, {@code AbstractResourcePack}, {@code FileResourcePack}).
+ * ({@code FallbackResourceManager}, {@code AbstractResourcePack}, {@code FileResourcePack},
+ * {@code FolderResourcePack}).
  */
 public final class ResourcePackRuntimeHelper {
 
     public static final Object PRESENT_SENTINEL = new Object();
 
-    private ResourcePackRuntimeHelper() {
+    private static final boolean ON_WINDOWS =
+            System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    private static final int MAX_FOLDER_CACHE_DIRS = 8192;
+    private static final ConcurrentHashMap<String, CachedDirectory> FOLDER_DIR_CACHE = new ConcurrentHashMap<>(512);
+
+    private record CachedDirectory(
+            String canonicalSlash, Set<String> exactFiles, Set<String> lowerFiles, boolean hasSpecialChild) {}
+
+    private ResourcePackRuntimeHelper() {}
+
+    /**
+     * Clears the cached per-directory canonical path snapshots used by {@link #validateFolderPath}.
+     * Called when resource packs refresh their resource domains (e.g. startup reloads / F3+T).
+     */
+    public static void clearFolderPathCache() {
+        FOLDER_DIR_CACHE.clear();
+    }
+
+    /**
+     * Fast, case-exact drop-in replacement for {@code FolderResourcePack.validatePath(File, String)}.
+     *
+     * <p>Caches the canonical path and exact-case regular-file listing once per parent directory using a
+     * single directory enumeration ({@code Files.walkFileTree} with {@code maxDepth = 1}), avoiding
+     * per-file {@code WinNTFileSystem.canonicalize0} / {@code GetFinalPathNameByHandleW} syscalls.
+     * Any symlink, special reparse point, non-simple relative path, or newly created file falls back
+     * directly to {@link File#getCanonicalPath()}.</p>
+     */
+    public static boolean validateFolderPath(File file, String name) throws IOException {
+        if (file == null || name == null || !isSimpleRelativePath(name)) {
+            return validatePathSlow(file, name);
+        }
+        File parent = file.getParentFile();
+        if (parent == null) {
+            return validatePathSlow(file, name);
+        }
+        String fileName = file.getName();
+        int lastSlash = name.lastIndexOf('/');
+        String expectedLeaf = lastSlash < 0 ? name : name.substring(lastSlash + 1);
+        if (!fileName.equals(expectedLeaf)) {
+            return validatePathSlow(file, name);
+        }
+
+        String parentKey = parent.getPath();
+        CachedDirectory dir = FOLDER_DIR_CACHE.get(parentKey);
+        if (dir == null) {
+            dir = scanDirectory(parent);
+            if (dir == null) {
+                return validatePathSlow(file, name);
+            }
+            if (FOLDER_DIR_CACHE.size() >= MAX_FOLDER_CACHE_DIRS) {
+                FOLDER_DIR_CACHE.clear();
+            }
+            CachedDirectory prev = FOLDER_DIR_CACHE.putIfAbsent(parentKey, dir);
+            if (prev != null) {
+                dir = prev;
+            }
+        }
+
+        if (dir.exactFiles.contains(fileName)) {
+            if (lastSlash < 0) {
+                return true;
+            }
+            String canonicalDir = dir.canonicalSlash;
+            if (canonicalDir.endsWith("/")) {
+                return (canonicalDir + fileName).endsWith(name);
+            }
+            return canonicalDir.length() >= lastSlash
+                    && canonicalDir.regionMatches(canonicalDir.length() - lastSlash, name, 0, lastSlash);
+        }
+
+        if (ON_WINDOWS && !dir.hasSpecialChild && dir.lowerFiles.contains(fileName.toLowerCase(Locale.ROOT))) {
+            return false;
+        }
+
+        boolean valid = validatePathSlow(file, name);
+        if (valid && !dir.hasSpecialChild) {
+            // Directory contents changed after snapshot (e.g. a file was added during startup); refresh on next lookup.
+            FOLDER_DIR_CACHE.remove(parentKey, dir);
+        }
+        return valid;
+    }
+
+    private static boolean validatePathSlow(File file, String name) throws IOException {
+        String s = file.getCanonicalPath();
+        if (ON_WINDOWS) {
+            s = s.replace('\\', '/');
+        }
+        return s.endsWith(name);
+    }
+
+    private static boolean isSimpleRelativePath(String name) {
+        int len = name.length();
+        if (len == 0 || name.charAt(0) == '/' || name.charAt(len - 1) == '/') {
+            return false;
+        }
+        for (int i = 0; i < len; i++) {
+            char c = name.charAt(i);
+            if (c == '\\') {
+                return false;
+            }
+            if (c == '/' && i + 1 < len && name.charAt(i + 1) == '/') {
+                return false;
+            }
+            if (c == '.') {
+                boolean segStart = i == 0 || name.charAt(i - 1) == '/';
+                if (segStart) {
+                    if (i + 1 == len || name.charAt(i + 1) == '/') {
+                        return false;
+                    }
+                    if (name.charAt(i + 1) == '.' && (i + 2 == len || name.charAt(i + 2) == '/')) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static CachedDirectory scanDirectory(File parent) {
+        try {
+            String canonical = parent.getCanonicalPath();
+            String canonicalSlash = ON_WINDOWS ? canonical.replace('\\', '/') : canonical;
+            Path dirPath = parent.toPath();
+            Set<String> exact = new HashSet<>(32);
+            Set<String> lower = ON_WINDOWS ? new HashSet<>(32) : Collections.emptySet();
+            boolean[] hasSpecial = {false};
+            Files.walkFileTree(dirPath, EnumSet.noneOf(FileVisitOption.class), 1, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult visitFile(Path child, BasicFileAttributes attrs) {
+                    if (attrs.isSymbolicLink() || attrs.isOther()) {
+                        hasSpecial[0] = true;
+                    } else if (attrs.isRegularFile()) {
+                        Path fn = child.getFileName();
+                        if (fn != null) {
+                            String s = fn.toString();
+                            exact.add(s);
+                            if (ON_WINDOWS) {
+                                lower.add(s.toLowerCase(Locale.ROOT));
+                            }
+                        }
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path child, IOException exc) {
+                    hasSpecial[0] = true;
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+            return new CachedDirectory(canonicalSlash, exact, lower, hasSpecial[0]);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
     }
 
     /**

@@ -15,8 +15,7 @@ public final class CleanroomUtilCache {
     private static final Map<Object, Object> SOURCE_TO_URL = new ConcurrentHashMap<>(256);
     private static final Map<Object, Map<String, Integer>> SOURCE_TO_COMPAT = new ConcurrentHashMap<>(256);
 
-    private CleanroomUtilCache() {
-    }
+    private CleanroomUtilCache() {}
 
     public static Map<String, Integer> getCachedCompatBySource(Object source) {
         return source == null ? null : SOURCE_TO_COMPAT.get(source);

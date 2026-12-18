@@ -2,11 +2,14 @@ package com.shiver.cleanroomturbo.patch.forge;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
-
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Set;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.IincInsnNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
@@ -16,8 +19,6 @@ import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TryCatchBlockNode;
 import org.objectweb.asm.tree.VarInsnNode;
-
-import java.util.Iterator;
 
 /**
  * Patches {@code net.minecraftforge.fml.common.eventhandler.EventBus#register(Object)} to replace
@@ -51,8 +52,8 @@ public final class EventBusPatcher implements ClassPatcher, Opcodes {
     public byte[] patch(ClassLoader loader, byte[] basicClass) {
         ClassNode cn = ClassPatcher.readTree(basicClass);
 
-        boolean hasPrivateRegister = cn.methods.stream()
-                .anyMatch(m -> "register".equals(m.name) && PRIVATE_REGISTER_DESC.equals(m.desc));
+        boolean hasPrivateRegister =
+                cn.methods.stream().anyMatch(m -> "register".equals(m.name) && PRIVATE_REGISTER_DESC.equals(m.desc));
         if (!hasPrivateRegister) {
             TurboConfig.warn("EventBus private register helper not found; skipping EventBus patch");
             return null;
@@ -122,7 +123,9 @@ public final class EventBusPatcher implements ClassPatcher, Opcodes {
 
         int isStaticSlot = -1;
         int supersSlot = -1;
-        for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null && insn != loadScanTarget; insn = insn.getNext()) {
+        for (AbstractInsnNode insn = mn.instructions.getFirst();
+                insn != null && insn != loadScanTarget;
+                insn = insn.getNext()) {
             if (insn instanceof VarInsnNode vin) {
                 if (vin.getOpcode() == ISTORE) {
                     isStaticSlot = vin.var;
@@ -145,7 +148,7 @@ public final class EventBusPatcher implements ClassPatcher, Opcodes {
         mn.instructions.insertBefore(loadScanTarget, cutMarker);
 
         // Identify labels that will be removed so we can drop dead try-catch entries cleanly.
-        java.util.Set<LabelNode> removedLabels = new java.util.HashSet<>();
+        Set<LabelNode> removedLabels = new HashSet<>();
         AbstractInsnNode cursor = loadScanTarget;
         while (cursor != null) {
             AbstractInsnNode next = cursor.getNext();
@@ -159,7 +162,9 @@ public final class EventBusPatcher implements ClassPatcher, Opcodes {
             Iterator<TryCatchBlockNode> it = mn.tryCatchBlocks.iterator();
             while (it.hasNext()) {
                 TryCatchBlockNode tcb = it.next();
-                if (removedLabels.contains(tcb.start) || removedLabels.contains(tcb.end) || removedLabels.contains(tcb.handler)) {
+                if (removedLabels.contains(tcb.start)
+                        || removedLabels.contains(tcb.end)
+                        || removedLabels.contains(tcb.handler)) {
                     it.remove();
                 }
             }
@@ -198,8 +203,7 @@ public final class EventBusPatcher implements ClassPatcher, Opcodes {
                 HELPER,
                 "findSubscribeMethods",
                 "(Ljava/lang/Class;Ljava/util/Set;ZLjava/lang/Class;Ljava/lang/Class;)[Ljava/lang/reflect/Method;",
-                false
-        ));
+                false));
         replacement.add(new VarInsnNode(ASTORE, methodsArrSlot));
 
         replacement.add(new VarInsnNode(ALOAD, methodsArrSlot));
@@ -221,7 +225,8 @@ public final class EventBusPatcher implements ClassPatcher, Opcodes {
         // this.register(real.getParameterTypes()[0], target, real, activeModContainer);
         replacement.add(new VarInsnNode(ALOAD, 0));
         replacement.add(new VarInsnNode(ALOAD, methodSlot));
-        replacement.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/reflect/Method", "getParameterTypes", "()[Ljava/lang/Class;", false));
+        replacement.add(new MethodInsnNode(
+                INVOKEVIRTUAL, "java/lang/reflect/Method", "getParameterTypes", "()[Ljava/lang/Class;", false));
         replacement.add(new InsnNode(ICONST_0));
         replacement.add(new InsnNode(AALOAD));
         replacement.add(new VarInsnNode(ALOAD, 1));
@@ -229,7 +234,7 @@ public final class EventBusPatcher implements ClassPatcher, Opcodes {
         replacement.add(new VarInsnNode(ALOAD, ownerSlot));
         replacement.add(new MethodInsnNode(INVOKEVIRTUAL, TARGET, "register", PRIVATE_REGISTER_DESC, false));
 
-        replacement.add(new org.objectweb.asm.tree.IincInsnNode(idxSlot, 1));
+        replacement.add(new IincInsnNode(idxSlot, 1));
         replacement.add(new JumpInsnNode(GOTO, loopHead));
 
         replacement.add(loopEnd);

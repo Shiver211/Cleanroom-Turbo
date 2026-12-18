@@ -1,29 +1,40 @@
 package com.shiver.cleanroomturbo.runtime.discovery;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 import com.shiver.cleanroomturbo.patch.classloader.FoundationBytecodeProviderPatcher;
 import com.shiver.cleanroomturbo.runtime.bytecode.DeobfRuntimeHelper;
 import com.shiver.cleanroomturbo.runtime.integration.TestClassLoader;
-
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-
 import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.*;
-import java.util.concurrent.*;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.UnaryOperator;
 import java.util.jar.Attributes;
-
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class Step2OptimizationTest {
     // Loaded afresh after applying the production scope patch. All collaborators are JDK interfaces.
     public static class Dispatch {
         public UnaryOperator<byte[]> dispatcher;
+
         public byte[] applyTransformers(String name, String target, byte[] bytes) {
             return bytes == null ? null : dispatcher.apply(bytes);
         }
@@ -33,17 +44,28 @@ class Step2OptimizationTest {
         var parent = Dispatch.class.getClassLoader();
         try (var in = parent.getResourceAsStream(Dispatch.class.getName().replace('.', '/') + ".class")) {
             assertNotNull(in);
-            return new TestClassLoader(parent).define(new FoundationBytecodeProviderPatcher().patch(parent, in.readAllBytes()));
+            return new TestClassLoader(parent)
+                    .define(new FoundationBytecodeProviderPatcher().patch(parent, in.readAllBytes()));
         }
     }
 
     static class Rule implements UnaryOperator<byte[]> {
-        int tag, calls;
-        Rule(int tag) { this.tag = tag; }
-        public byte[] apply(byte[] input) { calls++; input[0] += (byte) tag; return input; }
+        int tag;
+        int calls;
+
+        Rule(int tag) {
+            this.tag = tag;
+        }
+
+        public byte[] apply(byte[] input) {
+            calls++;
+            input[0] += (byte) tag;
+            return input;
+        }
     }
 
-    @Test void sameInputStillRunsCurrentInstanceRuleAndWrapper() throws Exception {
+    @Test
+    void sameInputStillRunsCurrentInstanceRuleAndWrapper() throws Exception {
         var type = patchedDispatch();
         var host = type.getConstructor().newInstance();
         var dispatch = type.getField("dispatcher");
@@ -59,47 +81,62 @@ class Step2OptimizationTest {
         assertEquals(2, rule.calls);
         var replacement = new Rule(2);
         var wrapperCalls = new AtomicInteger();
-        dispatch.set(host, (UnaryOperator<byte[]>) b -> { wrapperCalls.incrementAndGet(); return replacement.apply(b); });
+        dispatch.set(host, (UnaryOperator<byte[]>) b -> {
+            wrapperCalls.incrementAndGet();
+            return replacement.apply(b);
+        });
         run.invoke(host, "n", "N", raw);
         assertEquals(8, raw[0]);
         assertEquals(1, replacement.calls);
         assertEquals(1, wrapperCalls.get());
     }
 
-    @Test void restoresOuterRawInputOnReturnAndThrowWithoutRetry() throws Exception {
+    @Test
+    void restoresOuterRawInputOnReturnAndThrowWithoutRetry() throws Exception {
         var type = patchedDispatch();
         var host = type.getConstructor().newInstance();
         var dispatch = type.getField("dispatcher");
         var run = type.getMethod("applyTransformers", String.class, String.class, byte[].class);
-        byte[] outer = {1}, inner = {2};
+        byte[] outer = {1};
+        byte[] inner = {2};
         byte[] previous = DeobfRuntimeHelper.enterTransform(outer);
         var calls = new AtomicInteger();
         var failure = new IllegalStateException("first and only call");
         try {
             dispatch.set(host, (UnaryOperator<byte[]>) b -> {
                 assertSame(inner, DeobfRuntimeHelper.enterTransform(inner));
-                if (calls.incrementAndGet() == 1) throw failure;
+                if (calls.incrementAndGet() == 1) {
+                    throw failure;
+                }
                 return b;
             });
-            assertSame(failure, assertThrows(InvocationTargetException.class,
-                    () -> run.invoke(host, "n", "N", inner)).getCause());
+            assertSame(
+                    failure,
+                    assertThrows(InvocationTargetException.class, () -> run.invoke(host, "n", "N", inner))
+                            .getCause());
             assertEquals(1, calls.get());
             assertSame(outer, DeobfRuntimeHelper.enterTransform(outer));
             assertSame(inner, run.invoke(host, "n", "N", inner));
             assertSame(outer, DeobfRuntimeHelper.enterTransform(outer));
             assertNull(run.invoke(host, "n", "N", null));
             assertSame(outer, DeobfRuntimeHelper.enterTransform(outer));
-        } finally { DeobfRuntimeHelper.exitTransform(previous); }
+        } finally {
+            DeobfRuntimeHelper.exitTransform(previous);
+        }
     }
 
     private static DiscoveryDiskCache.Entry entry(String id) {
         var attrs = new Attributes();
         attrs.putValue("MixinConfigs", id + ".json");
-        return new DiscoveryDiskCache.Entry("jar-" + id, "meta-" + id, new ModDiscoveryRuntimeHelper.EarlyScannedJar(
-                attrs, List.of(id), "FML", true, false, true, "core." + id, null));
+        return new DiscoveryDiskCache.Entry(
+                "jar-" + id,
+                "meta-" + id,
+                new ModDiscoveryRuntimeHelper.EarlyScannedJar(
+                        attrs, List.of(id), "FML", true, false, true, "core." + id, null));
     }
 
-    @Test void diskCacheRoundTripAndOldFormatRejection(@TempDir Path dir) throws Exception {
+    @Test
+    void diskCacheRoundTripAndOldFormatRejection(@TempDir Path dir) throws Exception {
         Path file = dir.resolve(DiscoveryDiskCache.FILE_NAME);
         DiscoveryDiskCache.save(file, "mods", Map.of("file", entry("one")));
         var record = DiscoveryDiskCache.load(file, "mods").get("file");
@@ -117,7 +154,8 @@ class Step2OptimizationTest {
         assertTrue(DiscoveryDiskCache.load(file, "mods").isEmpty());
     }
 
-    @Test void unsuccessfulPublicationLeavesPreviousCacheIntact(@TempDir Path dir) throws Exception {
+    @Test
+    void unsuccessfulPublicationLeavesPreviousCacheIntact(@TempDir Path dir) throws Exception {
         Path file = dir.resolve(DiscoveryDiskCache.FILE_NAME);
         DiscoveryDiskCache.save(file, "mods", Map.of("old", entry("valid")));
         byte[] published = Files.readAllBytes(file);
@@ -125,10 +163,13 @@ class Step2OptimizationTest {
         oversized.data().manifestAttrs.putValue("Large", "x".repeat(65536)); // too long for writeUTF
         DiscoveryDiskCache.save(file, "mods", Map.of("new", oversized));
         assertArrayEquals(published, Files.readAllBytes(file));
-        try (var paths = Files.list(dir)) { assertEquals(1, paths.count()); }
+        try (var paths = Files.list(dir)) {
+            assertEquals(1, paths.count());
+        }
     }
 
-    @Test void concurrentPublishersLeaveOnlyCompleteSnapshots(@TempDir Path dir) throws Exception {
+    @Test
+    void concurrentPublishersLeaveOnlyCompleteSnapshots(@TempDir Path dir) throws Exception {
         Path file = dir.resolve(DiscoveryDiskCache.FILE_NAME);
         Path unrelated = dir.resolve(file.getFileName() + ".tmp");
         Files.writeString(unrelated, "not owned by any writer");
@@ -139,18 +180,28 @@ class Step2OptimizationTest {
                 String generation = "g" + i;
                 writers.add(pool.submit(() -> {
                     var records = new HashMap<String, DiscoveryDiskCache.Entry>();
-                    for (int n = 0; n < 128; n++) records.put("path/" + n, entry(generation));
+                    for (int n = 0; n < 128; n++) {
+                        records.put("path/" + n, entry(generation));
+                    }
                     barrier.await(10, TimeUnit.SECONDS);
-                    for (int n = 0; n < 5; n++) DiscoveryDiskCache.save(file, "mods", records);
+                    for (int n = 0; n < 5; n++) {
+                        DiscoveryDiskCache.save(file, "mods", records);
+                    }
                     return null;
                 }));
             }
-            for (Future<?> writer : writers) writer.get(30, TimeUnit.SECONDS);
+            for (Future<?> writer : writers) {
+                writer.get(30, TimeUnit.SECONDS);
+            }
         }
         var loaded = DiscoveryDiskCache.load(file, "mods");
         assertEquals(128, loaded.size());
-        assertEquals(1L, loaded.values().stream().map(e -> e.data().modIds).distinct().count());
+        assertEquals(
+                1L,
+                loaded.values().stream().map(e -> e.data().modIds).distinct().count());
         assertEquals("not owned by any writer", Files.readString(unrelated));
-        try (var paths = Files.list(dir)) { assertEquals(2, paths.count()); }
+        try (var paths = Files.list(dir)) {
+            assertEquals(2, paths.count());
+        }
     }
 }

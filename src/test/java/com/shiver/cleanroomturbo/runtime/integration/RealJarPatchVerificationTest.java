@@ -1,84 +1,117 @@
 package com.shiver.cleanroomturbo.runtime.integration;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
 import com.shiver.cleanroomturbo.agent.TurboClassFileTransformer;
-
-import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.Test;
-import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.tree.AbstractInsnNode;
-import org.objectweb.asm.tree.ClassNode;
-import org.objectweb.asm.tree.MethodInsnNode;
-import org.objectweb.asm.tree.MethodNode;
-import org.objectweb.asm.util.CheckClassAdapter;
-
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.Spliterators;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
-import java.util.regex.Pattern;
-
-import static org.junit.jupiter.api.Assertions.*;
+import java.util.stream.StreamSupport;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Test;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
+import org.objectweb.asm.tree.LdcInsnNode;
+import org.objectweb.asm.tree.MethodInsnNode;
+import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.util.CheckClassAdapter;
 
 public class RealJarPatchVerificationTest {
 
-    private static final Path PRISM_LIBS = Path.of(System.getenv().getOrDefault("CLEANROOM_TURBO_TEST_LIBS",
-            Path.of(System.getProperty("user.home"), "AppData", "Roaming", "PrismLauncher", "libraries").toString()));
-    private static final Path FOUNDATION_JAR = PRISM_LIBS.resolve("top/outlands/foundation/0.19.11/foundation-0.19.11.jar");
-    private static final Path CLEANROOM_JAR = PRISM_LIBS.resolve("com/cleanroommc/cleanroom/0.6.13-alpha/cleanroom-0.6.13-alpha.jar");
+    private static final Path PRISM_LIBS = Path.of(System.getenv()
+            .getOrDefault(
+                    "CLEANROOM_TURBO_TEST_LIBS",
+                    Path.of(System.getProperty("user.home"), "AppData", "Roaming", "PrismLauncher", "libraries")
+                            .toString()));
+    private static final Path FOUNDATION_JAR =
+            PRISM_LIBS.resolve("top/outlands/foundation/0.19.11/foundation-0.19.11.jar");
+    private static final Path CLEANROOM_JAR =
+            PRISM_LIBS.resolve("com/cleanroommc/cleanroom/0.6.13-alpha/cleanroom-0.6.13-alpha.jar");
     private static final Path CLEANMIX_JAR = PRISM_LIBS.resolve("com/cleanroommc/cleanmix/0.7.2/cleanmix-0.7.2.jar");
 
     @Test
     void verifyAllTargetPatchesAgainstRealCleanroomJars() throws Exception {
         TurboClassFileTransformer transformer = new TurboClassFileTransformer();
         try (URLClassLoader verifyLoader = gameLibraries()) {
-            verifyTarget(transformer, verifyLoader, FOUNDATION_JAR,
-                    "top/outlands/foundation/boot/ActualClassLoader");
-            verifyTarget(transformer, verifyLoader, FOUNDATION_JAR,
-                    "top/outlands/foundation/TransformerDelegate");
-            verifyTarget(transformer, verifyLoader, CLEANMIX_JAR,
-                    "org/spongepowered/asm/mixin/CleanroomUtil");
-            verifyTarget(transformer, verifyLoader, CLEANMIX_JAR,
-                    "org/spongepowered/asm/mixin/transformer/MixinProcessor");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+            verifyTarget(transformer, verifyLoader, FOUNDATION_JAR, "top/outlands/foundation/boot/ActualClassLoader");
+            verifyTarget(transformer, verifyLoader, FOUNDATION_JAR, "top/outlands/foundation/TransformerDelegate");
+            verifyTarget(transformer, verifyLoader, CLEANMIX_JAR, "org/spongepowered/asm/mixin/CleanroomUtil");
+            verifyTarget(
+                    transformer, verifyLoader, CLEANMIX_JAR, "org/spongepowered/asm/mixin/transformer/MixinProcessor");
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANROOM_JAR,
                     "com/cleanroommc/cleanmix/service/FoundationBytecodeProvider");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/DeobfuscationTransformer");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/deobf/FMLDeobfuscatingRemapper");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/SoundEngineFixTransformer");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/AccessTransformer");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/EventSubscriberTransformer");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/SideTransformer");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/asm/transformers/EventSubscriptionTransformer");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
-                    "com/cleanroommc/discovery/CleanroomModDiscoverer");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
-                    "net/minecraftforge/fml/common/discovery/JarDiscoverer");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
-                    "net/minecraftforge/fml/common/eventhandler/EventBus");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
-                    "net/minecraftforge/fml/common/LoadController");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
-                    "net/minecraftforge/fml/common/Loader");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR, "com/cleanroommc/discovery/CleanroomModDiscoverer");
+            verifyTarget(
+                    transformer, verifyLoader, CLEANROOM_JAR, "net/minecraftforge/fml/common/discovery/JarDiscoverer");
+            verifyTarget(
+                    transformer, verifyLoader, CLEANROOM_JAR, "net/minecraftforge/fml/common/eventhandler/EventBus");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR, "net/minecraftforge/fml/common/LoadController");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR, "net/minecraftforge/fml/common/Loader");
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANROOM_JAR,
                     "net/minecraftforge/fml/common/eventhandler/EventBus$ContextSetterEventListener");
-            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR,
-                    "net/minecraftforge/registries/ForgeRegistry");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR, "net/minecraftforge/registries/ForgeRegistry");
             verifyGroovyScriptWovenForgeRegistry(transformer, verifyLoader);
         }
     }
@@ -88,10 +121,13 @@ public class RealJarPatchVerificationTest {
         Assumptions.assumeTrue(Files.isRegularFile(CLEANROOM_JAR));
         Assumptions.assumeTrue(Files.isRegularFile(CLEANMIX_JAR));
 
-        List<URL> urls = new java.util.ArrayList<>();
-        for (Path target : List.of(FOUNDATION_JAR, CLEANROOM_JAR, CLEANMIX_JAR)) urls.add(target.toUri().toURL());
+        List<URL> urls = new ArrayList<>();
+        for (Path target : List.of(FOUNDATION_JAR, CLEANROOM_JAR, CLEANMIX_JAR)) {
+            urls.add(target.toUri().toURL());
+        }
         try (var stream = Files.walk(PRISM_LIBS)) {
-            stream.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith(".jar"))
+            stream.filter(p ->
+                            Files.isRegularFile(p) && p.getFileName().toString().endsWith(".jar"))
                     .forEach(p -> {
                         try {
                             urls.add(p.toUri().toURL());
@@ -103,10 +139,9 @@ public class RealJarPatchVerificationTest {
     }
 
     private static void verifyGroovyScriptWovenForgeRegistry(
-            TurboClassFileTransformer transformer,
-            ClassLoader verifyLoader
-    ) throws IOException {
-        Path groovyJar = Path.of("D:/PrismLauncher/instances/GreedyCraft2-2.8.6-test2/minecraft/mods/groovyscript-1.5.0.jar");
+            TurboClassFileTransformer transformer, ClassLoader verifyLoader) throws IOException {
+        Path groovyJar =
+                Path.of("D:/PrismLauncher/instances/GreedyCraft2-2.8.6-test2/minecraft/mods/groovyscript-1.5.0.jar");
         if (!Files.isRegularFile(groovyJar)) {
             return;
         }
@@ -122,7 +157,7 @@ public class RealJarPatchVerificationTest {
         ClassNode mixinNode = new ClassNode();
         new ClassReader(mixinBytes).accept(mixinNode, 0);
 
-        java.util.Set<String> existingFields = new java.util.HashSet<>();
+        Set<String> existingFields = new HashSet<>();
         for (var fn : regNode.fields) {
             existingFields.add(fn.name);
         }
@@ -137,14 +172,13 @@ public class RealJarPatchVerificationTest {
                 "groovyScript$forceAdd",
                 "groovyScript$removeDummy",
                 "groovyScript$removeEntry",
-                "groovyScript$onReload"
-        );
+                "groovyScript$onReload");
         for (MethodNode mn : mixinNode.methods) {
             if (!groovyMutators.contains(mn.name)) {
                 continue;
             }
             for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-                if (insn instanceof org.objectweb.asm.tree.FieldInsnNode fin
+                if (insn instanceof FieldInsnNode fin
                         && "com/cleanroommc/groovyscript/core/mixin/ForgeRegistryMixin".equals(fin.owner)) {
                     fin.owner = "net/minecraftforge/registries/ForgeRegistry";
                 } else if (insn instanceof MethodInsnNode min
@@ -155,11 +189,12 @@ public class RealJarPatchVerificationTest {
             regNode.methods.add(mn);
         }
 
-        org.objectweb.asm.ClassWriter cw = new org.objectweb.asm.ClassWriter(0);
+        ClassWriter cw = new ClassWriter(0);
         regNode.accept(cw);
         byte[] woven = cw.toByteArray();
 
-        byte[] patched = transformer.transform(verifyLoader, "net/minecraftforge/registries/ForgeRegistry", null, null, woven);
+        byte[] patched =
+                transformer.transform(verifyLoader, "net/minecraftforge/registries/ForgeRegistry", null, null, woven);
         assertNotNull(patched, "ForgeRegistryPatcher must patch GroovyScript-woven ForgeRegistry");
 
         ClassNode patchedNode = new ClassNode();
@@ -169,23 +204,28 @@ public class RealJarPatchVerificationTest {
                     .filter(m -> methodName.equals(m.name))
                     .toList();
             assertFalse(matching.isEmpty(), "Missing woven method " + methodName);
-            boolean anyInvalidated = matching.stream().anyMatch(m ->
-                    java.util.stream.StreamSupport.stream(
-                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false)
-                            .anyMatch(insn -> insn instanceof MethodInsnNode min && "ct$invalidateCache".equals(min.name)));
+            boolean anyInvalidated = matching.stream()
+                    .anyMatch(m -> StreamSupport.stream(
+                                    Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false)
+                            .anyMatch(insn ->
+                                    insn instanceof MethodInsnNode min && "ct$invalidateCache".equals(min.name)));
             assertTrue(anyInvalidated, "Expected ct$invalidateCache in GroovyScript method " + methodName);
         }
     }
 
     private static long calls(ClassNode cn, String method, String owner, String name) {
-        return cn.methods.stream().filter(m -> method.equals(m.name))
-                .flatMap(m -> java.util.Arrays.stream(m.instructions.toArray()))
-                .filter(i -> i instanceof MethodInsnNode call && name.equals(call.name)
-                        && (owner == null || owner.equals(call.owner))).count();
+        return cn.methods.stream()
+                .filter(m -> method.equals(m.name))
+                .flatMap(m -> Arrays.stream(m.instructions.toArray()))
+                .filter(i -> i instanceof MethodInsnNode call
+                        && name.equals(call.name)
+                        && (owner == null || owner.equals(call.owner)))
+                .count();
     }
 
-    private static void verifyTarget(TurboClassFileTransformer transformer, ClassLoader loader,
-                                     Path jarPath, String internalName) throws IOException {
+    private static void verifyTarget(
+            TurboClassFileTransformer transformer, ClassLoader loader, Path jarPath, String internalName)
+            throws IOException {
         byte[] orig = readEntry(jarPath, internalName + ".class");
         assertNotNull(orig, "Missing " + internalName + " in " + jarPath);
         byte[] patched = transformer.transform(loader, internalName, null, null, orig);
@@ -195,8 +235,7 @@ public class RealJarPatchVerificationTest {
         PrintWriter pw = new PrintWriter(sw);
         CheckClassAdapter.verify(new ClassReader(patched), loader, false, pw);
         String out = sw.toString();
-        assertTrue(out.isEmpty() || !out.contains("Error"),
-                "Verification failure in " + internalName + ":\n" + out);
+        assertTrue(out.isEmpty() || !out.contains("Error"), "Verification failure in " + internalName + ":\n" + out);
 
         ClassNode cn = new ClassNode();
         new ClassReader(patched).accept(cn, 0);
@@ -208,17 +247,21 @@ public class RealJarPatchVerificationTest {
                 foundLockedHelper = true;
             }
             for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-                if (insn.getOpcode() == Opcodes.NOP && insn.getNext() != null
+                if (insn.getOpcode() == Opcodes.NOP
+                        && insn.getNext() != null
                         && insn.getNext().getOpcode() == Opcodes.ATHROW) {
                     fail("Detected dead NOP+ATHROW block in " + internalName + "." + mn.name);
                 }
                 if (insn instanceof MethodInsnNode min && "checkEventSuperFast".equals(min.name)) {
                     foundCheckEventSuperFast = true;
                 }
-                if (insn instanceof org.objectweb.asm.tree.FieldInsnNode fin
-                        && "ct$configEpoch".equals(fin.name) && fin.getOpcode() == Opcodes.PUTFIELD) {
+                if (insn instanceof FieldInsnNode fin
+                        && "ct$configEpoch".equals(fin.name)
+                        && fin.getOpcode() == Opcodes.PUTFIELD) {
                     if ("MixinProcessor".equals(internalName.substring(internalName.lastIndexOf('/') + 1))) {
-                        assertEquals("prepareBatch", mn.name,
+                        assertEquals(
+                                "prepareBatch",
+                                mn.name,
                                 "ct$configEpoch must only be bumped in MixinProcessor.prepareBatch, not " + mn.name);
                         foundBumpEpochInPrepareBatch = true;
                     }
@@ -226,27 +269,40 @@ public class RealJarPatchVerificationTest {
             }
         }
         if (internalName.endsWith("EventSubscriptionTransformer")) {
-            assertTrue(foundCheckEventSuperFast, "Expected live checkEventSuperFast call in EventSubscriptionTransformer");
+            assertTrue(
+                    foundCheckEventSuperFast, "Expected live checkEventSuperFast call in EventSubscriptionTransformer");
             boolean foundCheckEventBytesFast = cn.methods.stream()
                     .filter(m -> "transform".equals(m.name))
-                    .flatMap(m -> java.util.stream.StreamSupport.stream(
-                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .flatMap(m -> StreamSupport.stream(
+                            Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
                     .anyMatch(insn -> insn instanceof MethodInsnNode min && "checkEventBytesFast".equals(min.name));
-            assertTrue(foundCheckEventBytesFast, "Expected early checkEventBytesFast call before ClassReader in EventSubscriptionTransformer");
+            assertTrue(
+                    foundCheckEventBytesFast,
+                    "Expected early checkEventBytesFast call before ClassReader in EventSubscriptionTransformer");
         }
         if (internalName.endsWith("ActualClassLoader")) {
             assertTrue(foundLockedHelper, "Expected ct$loadLocalLocked helper in ActualClassLoader");
-            assertFalse(cn.methods.stream().anyMatch(m -> "findResource".equals(m.name) && "(Ljava/lang/String;)Ljava/net/URL;".equals(m.desc)),
-                    "ActualClassLoader must keep URLClassLoader.findResource declaring class for StellarCore ClasspathAssetIndex");
-            assertTrue(cn.methods.stream().anyMatch(m -> "findResources".equals(m.name) && "(Ljava/lang/String;)Ljava/util/Enumeration;".equals(m.desc)),
+            assertFalse(
+                    cn.methods.stream()
+                            .anyMatch(m -> "findResource".equals(m.name)
+                                    && "(Ljava/lang/String;)Ljava/net/URL;".equals(m.desc)),
+                    "ActualClassLoader must keep URLClassLoader.findResource declaring class for StellarCore"
+                            + " ClasspathAssetIndex");
+            assertTrue(
+                    cn.methods.stream()
+                            .anyMatch(m -> "findResources".equals(m.name)
+                                    && "(Ljava/lang/String;)Ljava/util/Enumeration;".equals(m.desc)),
                     "Expected findResources override on ActualClassLoader");
             boolean foundEnterTransform = cn.methods.stream()
                     .filter(m -> "runTransformers".equals(m.name))
-                    .flatMap(m -> java.util.stream.StreamSupport.stream(
-                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .flatMap(m -> StreamSupport.stream(
+                            Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
                     .anyMatch(insn -> insn instanceof MethodInsnNode min && "enterTransform".equals(min.name));
-            assertTrue(foundEnterTransform, "Expected DeobfRuntimeHelper.enterTransform guard in ActualClassLoader.runTransformers");
-            assertEquals(1, calls(cn, "runTransformers", "top/outlands/foundation/function/TransformerFunction", "apply"));
+            assertTrue(
+                    foundEnterTransform,
+                    "Expected DeobfRuntimeHelper.enterTransform guard in ActualClassLoader.runTransformers");
+            assertEquals(
+                    1, calls(cn, "runTransformers", "top/outlands/foundation/function/TransformerFunction", "apply"));
             assertEquals(0, calls(cn, "runTransformers", null, "tryReplay"));
         }
         if (internalName.endsWith("FoundationBytecodeProvider")) {
@@ -256,94 +312,142 @@ public class RealJarPatchVerificationTest {
             assertEquals(0, calls(cn, "applyTransformers", null, "applyForMixin"));
         }
         if (internalName.endsWith("SoundEngineFixTransformer")) {
-            assertEquals(3, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/transform/TransformSnapshot", "lookup"));
+            assertEquals(
+                    3,
+                    calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/transform/TransformSnapshot", "lookup"));
         }
         if (internalName.endsWith("AccessTransformer") || internalName.endsWith("EventSubscriberTransformer")) {
-            assertEquals(1, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/transform/TransformSnapshotCache", "lookup"));
-            assertEquals(1, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/transform/TransformSnapshotCache", "store"));
+            assertEquals(
+                    1,
+                    calls(
+                            cn,
+                            "transform",
+                            "com/shiver/cleanroomturbo/runtime/transform/TransformSnapshotCache",
+                            "lookup"));
+            assertEquals(
+                    1,
+                    calls(
+                            cn,
+                            "transform",
+                            "com/shiver/cleanroomturbo/runtime/transform/TransformSnapshotCache",
+                            "store"));
         }
         if (internalName.endsWith("DeobfuscationTransformer")) {
-            assertEquals(1, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/bytecode/DeobfRuntimeHelper", "canSkipDeobf"));
-            assertEquals(0, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/transform/TransformSnapshotCache", "lookup"));
+            assertEquals(
+                    1,
+                    calls(
+                            cn,
+                            "transform",
+                            "com/shiver/cleanroomturbo/runtime/bytecode/DeobfRuntimeHelper",
+                            "canSkipDeobf"));
+            assertEquals(
+                    0,
+                    calls(
+                            cn,
+                            "transform",
+                            "com/shiver/cleanroomturbo/runtime/transform/TransformSnapshotCache",
+                            "lookup"));
         }
         if (internalName.endsWith("EventSubscriberTransformer")) {
-            assertEquals(1, calls(cn, "transform", "com/shiver/cleanroomturbo/runtime/bytecode/TransformerRuntimeHelper", "containsSubscribeEvent"));
+            assertEquals(
+                    1,
+                    calls(
+                            cn,
+                            "transform",
+                            "com/shiver/cleanroomturbo/runtime/bytecode/TransformerRuntimeHelper",
+                            "containsSubscribeEvent"));
         }
         if (internalName.endsWith("CleanroomModDiscoverer")) {
-            assertTrue(cn.methods.stream().anyMatch(m -> "ct$applyEarlyScanned".equals(m.name)),
+            assertTrue(
+                    cn.methods.stream().anyMatch(m -> "ct$applyEarlyScanned".equals(m.name)),
                     "Expected ct$applyEarlyScanned helper in CleanroomModDiscoverer");
             boolean foundEarlyPreScan = cn.methods.stream()
                     .filter(m -> "discover".equals(m.name))
-                    .flatMap(m -> java.util.stream.StreamSupport.stream(
-                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .flatMap(m -> StreamSupport.stream(
+                            Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
                     .anyMatch(insn -> insn instanceof MethodInsnNode min && "preScanEarlyDiscovery".equals(min.name));
             assertTrue(foundEarlyPreScan, "Expected preScanEarlyDiscovery in CleanroomModDiscoverer.discover");
             boolean foundTakeEarly = cn.methods.stream()
                     .filter(m -> "scan".equals(m.name))
-                    .flatMap(m -> java.util.stream.StreamSupport.stream(
-                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .flatMap(m -> StreamSupport.stream(
+                            Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
                     .anyMatch(insn -> insn instanceof MethodInsnNode min && "takeEarlyScanned".equals(min.name));
             assertTrue(foundTakeEarly, "Expected takeEarlyScanned in CleanroomModDiscoverer.scan");
         }
         if (internalName.endsWith("MixinProcessor")) {
-            assertTrue(foundBumpEpochInPrepareBatch, "Expected ct$configEpoch increment in MixinProcessor.prepareBatch");
+            assertTrue(
+                    foundBumpEpochInPrepareBatch, "Expected ct$configEpoch increment in MixinProcessor.prepareBatch");
         }
         if (internalName.endsWith("FMLDeobfuscatingRemapper")) {
-            assertTrue(cn.interfaces.contains("java/util/function/Consumer"),
+            assertTrue(
+                    cn.interfaces.contains("java/util/function/Consumer"),
                     "Expected FMLDeobfuscatingRemapper to implement Consumer");
-            assertTrue(cn.methods.stream().anyMatch(m -> "accept".equals(m.name) && "(Ljava/lang/Object;)V".equals(m.desc)),
+            assertTrue(
+                    cn.methods.stream()
+                            .anyMatch(m -> "accept".equals(m.name) && "(Ljava/lang/Object;)V".equals(m.desc)),
                     "Expected Consumer.accept bridge on FMLDeobfuscatingRemapper");
-            assertTrue(cn.interfaces.contains("java/util/function/BiFunction"),
+            assertTrue(
+                    cn.interfaces.contains("java/util/function/BiFunction"),
                     "Expected FMLDeobfuscatingRemapper to implement BiFunction");
-            assertTrue(cn.methods.stream().anyMatch(m -> "apply".equals(m.name)
-                            && "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".equals(m.desc)),
+            assertTrue(
+                    cn.methods.stream()
+                            .anyMatch(m -> "apply".equals(m.name)
+                                    && "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;".equals(m.desc)),
                     "Expected BiFunction.apply bridge on FMLDeobfuscatingRemapper");
         }
         if (internalName.endsWith("EventBus")) {
             boolean foundFindSubscribe = cn.methods.stream()
                     .filter(m -> "register".equals(m.name) && "(Ljava/lang/Object;)V".equals(m.desc))
-                    .flatMap(m -> java.util.stream.StreamSupport.stream(
-                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .flatMap(m -> StreamSupport.stream(
+                            Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
                     .anyMatch(insn -> insn instanceof MethodInsnNode min && "findSubscribeMethods".equals(min.name));
-            assertTrue(foundFindSubscribe, "Expected EventBusRuntimeHelper.findSubscribeMethods call in EventBus.register");
+            assertTrue(
+                    foundFindSubscribe,
+                    "Expected EventBusRuntimeHelper.findSubscribeMethods call in EventBus.register");
             boolean stillForcesDummyMethod = cn.methods.stream()
                     .filter(m -> "register".equals(m.name) && "(Ljava/lang/Object;)V".equals(m.desc))
-                    .flatMap(m -> java.util.stream.StreamSupport.stream(
-                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
-                    .anyMatch(insn -> insn instanceof org.objectweb.asm.tree.LdcInsnNode ldc
-                            && "forceClassLoadingForDeclaredMethods".equals(ldc.cst));
-            assertFalse(stillForcesDummyMethod, "forceClassLoadingForDeclaredMethods probe must be removed from EventBus.register");
+                    .flatMap(m -> StreamSupport.stream(
+                            Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(insn ->
+                            insn instanceof LdcInsnNode ldc && "forceClassLoadingForDeclaredMethods".equals(ldc.cst));
+            assertFalse(
+                    stillForcesDummyMethod,
+                    "forceClassLoadingForDeclaredMethods probe must be removed from EventBus.register");
         }
         if (internalName.endsWith("ForgeRegistry")) {
-            assertTrue(cn.methods.stream().anyMatch(m -> "ct$getFrozenSnapshot".equals(m.name)),
+            assertTrue(
+                    cn.methods.stream().anyMatch(m -> "ct$getFrozenSnapshot".equals(m.name)),
                     "Expected ct$getFrozenSnapshot helper on ForgeRegistry");
             boolean foundArrayIter = cn.methods.stream()
                     .filter(m -> "iterator".equals(m.name) && "()Ljava/util/Iterator;".equals(m.desc))
-                    .flatMap(m -> java.util.stream.StreamSupport.stream(
-                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .flatMap(m -> StreamSupport.stream(
+                            Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
                     .anyMatch(insn -> insn instanceof MethodInsnNode min && "arrayIterator".equals(min.name));
             assertTrue(foundArrayIter, "Expected arrayIterator call in ForgeRegistry.iterator");
             boolean foundHoistedOwner = cn.methods.stream()
                     .filter(m -> "sync".equals(m.name))
-                    .flatMap(m -> java.util.stream.StreamSupport.stream(
-                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .flatMap(m -> StreamSupport.stream(
+                            Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
                     .anyMatch(insn -> insn instanceof MethodInsnNode min && "ct$resolveActiveOwner".equals(min.name));
             assertTrue(foundHoistedOwner, "Expected hoisted ct$resolveActiveOwner call in ForgeRegistry.sync");
         }
         if (internalName.endsWith("/LoadController")) {
-            assertTrue(cn.methods.stream().anyMatch(m -> "ct$rawActiveContainer".equals(m.name)),
+            assertTrue(
+                    cn.methods.stream().anyMatch(m -> "ct$rawActiveContainer".equals(m.name)),
                     "Expected ct$rawActiveContainer on LoadController");
         }
         if (internalName.endsWith("/Loader")) {
-            assertTrue(cn.methods.stream().anyMatch(m -> "ct$rawActiveModContainer".equals(m.name)),
+            assertTrue(
+                    cn.methods.stream().anyMatch(m -> "ct$rawActiveModContainer".equals(m.name)),
                     "Expected ct$rawActiveModContainer on Loader");
         }
         if (internalName.endsWith("EventBus$ContextSetterEventListener")) {
             boolean usesRaw = cn.methods.stream()
                     .filter(m -> "invoke".equals(m.name))
-                    .flatMap(m -> java.util.stream.StreamSupport.stream(
-                            java.util.Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
-                    .anyMatch(insn -> insn instanceof MethodInsnNode min && "ct$rawActiveModContainer".equals(min.name));
+                    .flatMap(m -> StreamSupport.stream(
+                            Spliterators.spliteratorUnknownSize(m.instructions.iterator(), 0), false))
+                    .anyMatch(
+                            insn -> insn instanceof MethodInsnNode min && "ct$rawActiveModContainer".equals(min.name));
             assertTrue(usesRaw, "Expected ct$rawActiveModContainer call in ContextSetterEventListener.invoke");
         }
     }
@@ -351,7 +455,9 @@ public class RealJarPatchVerificationTest {
     private static byte[] readEntry(Path jarPath, String entryName) throws IOException {
         try (JarFile jar = new JarFile(jarPath.toFile())) {
             JarEntry e = jar.getJarEntry(entryName);
-            if (e == null) return null;
+            if (e == null) {
+                return null;
+            }
             try (InputStream in = jar.getInputStream(e)) {
                 return in.readAllBytes();
             }

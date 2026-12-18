@@ -3,29 +3,37 @@ package com.shiver.cleanroomturbo.runtime.cache;
 import com.google.gson.Strictness;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
-
 import java.io.IOException;
 import java.io.StringReader;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.Locale;
+import java.util.Properties;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 final class ConfigFingerprint {
     private ConfigFingerprint() {}
 
     static String hash(String relativePath, byte[] bytes) {
         String path = relativePath.toLowerCase(Locale.ROOT);
-        if (!path.endsWith(".json") && !path.endsWith(".properties") && !path.endsWith(".cfg"))
+        if (!path.endsWith(".json") && !path.endsWith(".properties") && !path.endsWith(".cfg")) {
             return Sha256.of(bytes);
+        }
         try {
-            String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+            String text = StandardCharsets.UTF_8
+                    .newDecoder()
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
             String normalized = switch (path.substring(path.lastIndexOf('.'))) {
                 case ".properties" -> properties(text);
                 case ".json" -> json(text);
                 case ".cfg" -> text.startsWith("# Configuration file") ? forgeConfig(text) : null;
                 default -> null;
             };
-            if (normalized != null) return "normalized:" + Sha256.of(normalized.getBytes(StandardCharsets.UTF_8));
+            if (normalized != null) {
+                return "normalized:" + Sha256.of(normalized.getBytes(StandardCharsets.UTF_8));
+            }
         } catch (IOException | IllegalArgumentException ignored) {
             // Non-standard syntax or encoding: retain the original byte-level identity.
         }
@@ -66,7 +74,9 @@ final class ConfigFingerprint {
                 while (reader.hasNext()) {
                     String key = reader.nextName();
                     appendValue(reader, out);
-                    if (fields.put(key, out.substring(start)) != null) throw new IOException("Duplicate JSON key");
+                    if (fields.put(key, out.substring(start)) != null) {
+                        throw new IOException("Duplicate JSON key");
+                    }
                     out.setLength(start);
                 }
                 reader.endObject();
@@ -80,14 +90,19 @@ final class ConfigFingerprint {
             case BEGIN_ARRAY -> {
                 reader.beginArray();
                 out.append('[');
-                while (reader.hasNext()) appendValue(reader, out);
+                while (reader.hasNext()) {
+                    appendValue(reader, out);
+                }
                 out.append(']');
                 reader.endArray();
             }
             case STRING -> appendString(out, reader.nextString());
             case NUMBER -> out.append('n').append(reader.nextString()).append(';');
             case BOOLEAN -> out.append(reader.nextBoolean());
-            case NULL -> { reader.nextNull(); out.append("null"); }
+            case NULL -> {
+                reader.nextNull();
+                out.append("null");
+            }
             default -> throw new IOException("Expected a JSON value");
         }
     }
@@ -95,14 +110,20 @@ final class ConfigFingerprint {
     private static String forgeConfig(String text) {
         var out = new StringBuilder(text.length());
         boolean list = false;
-        for (var lines = text.lines().iterator(); lines.hasNext();) {
+        for (var lines = text.lines().iterator(); lines.hasNext(); ) {
             String line = lines.next();
             String trimmed = line.strip();
             if (list) {
-                if (trimmed.equals(">")) list = false;
+                if (trimmed.equals(">")) {
+                    list = false;
+                }
             } else {
-                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
-                if (trimmed.endsWith("<") && !trimmed.contains("=")) list = true;
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    continue;
+                }
+                if (trimmed.endsWith("<") && !trimmed.contains("=")) {
+                    list = true;
+                }
             }
             out.append(line).append('\n');
         }

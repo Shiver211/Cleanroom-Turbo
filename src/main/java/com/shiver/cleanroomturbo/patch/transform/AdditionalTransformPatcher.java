@@ -3,17 +3,22 @@ package com.shiver.cleanroomturbo.patch.transform;
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
 import com.shiver.cleanroomturbo.runtime.cache.Sha256;
-
 import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.tree.*;
+import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TypeInsnNode;
 
-/** 扩展经过审计的纯转换：字段重定向的四个子类及 Marker 接口标记。 */
+/**
+ * Adds persistent rule-aware memoization to fingerprinted Forge {@code FieldRedirectTransformer}
+ * and {@code MarkerTransformer} implementations via {@link StockTransformMemo}.
+ */
 public final class AdditionalTransformPatcher implements ClassPatcher, Opcodes {
     public static final String FIELD = "net/minecraftforge/fml/common/asm/transformers/FieldRedirectTransformer";
     public static final String MARKER = "net/minecraftforge/fml/common/asm/transformers/MarkerTransformer";
     private static final String CACHE = "com/shiver/cleanroomturbo/runtime/transform/TransformSnapshotCache";
     private static final String RULE_METHOD = "ct$pureRuleStates";
-    private final String target, fingerprint;
+    private final String target;
+    private final String fingerprint;
 
     public AdditionalTransformPatcher(String target) {
         this.target = target;
@@ -22,18 +27,41 @@ public final class AdditionalTransformPatcher implements ClassPatcher, Opcodes {
                 : "4e6cfcb07fc52cb7ad5e79c49a5e2f53b18afba64b8be1eec67b23a6f779a163";
     }
 
-    @Override public String targetInternalName() { return target; }
-    @Override public boolean isEnabled() { return TurboConfig.isTransformCacheEnabled(); }
+    @Override
+    public String targetInternalName() {
+        return target;
+    }
 
-    @Override public byte[] patch(ClassLoader loader, byte[] input) {
-        if (!fingerprint.equals(Sha256.of(input))) return null;
+    @Override
+    public boolean isEnabled() {
+        return TurboConfig.isTransformCacheEnabled();
+    }
+
+    @Override
+    public byte[] patch(ClassLoader loader, byte[] input) {
+        if (!fingerprint.equals(Sha256.of(input))) {
+            return null;
+        }
         ClassNode owner = ClassPatcher.readTree(input);
         for (MethodNode method : owner.methods) {
-            if (!method.name.equals("transform") || !method.desc.equals("(Ljava/lang/String;Ljava/lang/String;[B)[B")) continue;
+            if (!method.name.equals("transform") || !method.desc.equals("(Ljava/lang/String;Ljava/lang/String;[B)[B")) {
+                continue;
+            }
             for (var instruction : method.instructions) {
-                if (instruction instanceof TypeInsnNode type && type.getOpcode() == NEW && type.desc.endsWith("/ClassNode")) {
-                    if (!StockTransformMemo.add(owner, method, instruction, "ct$pureMemo", RULE_METHOD, null,
-                            fingerprint, target.equals(MARKER) ? 1 : 2)) return null;
+                if (instruction instanceof TypeInsnNode type
+                        && type.getOpcode() == NEW
+                        && type.desc.endsWith("/ClassNode")) {
+                    if (!StockTransformMemo.add(
+                            owner,
+                            method,
+                            instruction,
+                            "ct$pureMemo",
+                            RULE_METHOD,
+                            null,
+                            fingerprint,
+                            target.equals(MARKER) ? 1 : 2)) {
+                        return null;
+                    }
                     owner.methods.add(rules());
                     return ClassPatcher.writeFrames(loader, owner);
                 }
@@ -43,15 +71,24 @@ public final class AdditionalTransformPatcher implements ClassPatcher, Opcodes {
     }
 
     private MethodNode rules() {
-        var method = new MethodNode(ACC_PRIVATE | ACC_SYNTHETIC, RULE_METHOD,
-                "(Ljava/lang/String;)" + StockTransformMemo.RULES, null, null);
+        var method = new MethodNode(
+                ACC_PRIVATE | ACC_SYNTHETIC,
+                RULE_METHOD,
+                "(Ljava/lang/String;)" + StockTransformMemo.RULES,
+                null,
+                null);
         if (target.equals(MARKER)) {
             method.visitVarInsn(ALOAD, 0);
             method.visitFieldInsn(GETFIELD, MARKER, "markers", "Lcom/google/common/collect/ListMultimap;");
             method.visitVarInsn(ALOAD, 1);
-            method.visitMethodInsn(INVOKEINTERFACE, "com/google/common/collect/ListMultimap", "get",
-                    "(Ljava/lang/Object;)Ljava/util/List;", true);
-            method.visitMethodInsn(INVOKESTATIC, CACHE, "stringRules", "(Ljava/util/Collection;)" + StockTransformMemo.RULES, false);
+            method.visitMethodInsn(
+                    INVOKEINTERFACE,
+                    "com/google/common/collect/ListMultimap",
+                    "get",
+                    "(Ljava/lang/Object;)Ljava/util/List;",
+                    true);
+            method.visitMethodInsn(
+                    INVOKESTATIC, CACHE, "stringRules", "(Ljava/util/Collection;)" + StockTransformMemo.RULES, false);
         } else {
             String[] fields = {"clsName", "TYPE", "DESC", "bypass"};
             method.visitInsn(ICONST_4);
@@ -63,7 +100,8 @@ public final class AdditionalTransformPatcher implements ClassPatcher, Opcodes {
                 method.visitFieldInsn(GETFIELD, FIELD, fields[i], "Ljava/lang/String;");
                 method.visitInsn(AASTORE);
             }
-            method.visitMethodInsn(INVOKESTATIC, CACHE, "stringRules", "([Ljava/lang/String;)" + StockTransformMemo.RULES, false);
+            method.visitMethodInsn(
+                    INVOKESTATIC, CACHE, "stringRules", "([Ljava/lang/String;)" + StockTransformMemo.RULES, false);
         }
         method.visitInsn(ARETURN);
         return method;

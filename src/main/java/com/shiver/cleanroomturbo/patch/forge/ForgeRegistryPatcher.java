@@ -2,7 +2,9 @@ package com.shiver.cleanroomturbo.patch.forge;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
-
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
@@ -18,10 +20,6 @@ import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Set;
 
 /**
  * Patches {@code net.minecraftforge.registries.ForgeRegistry} to:
@@ -60,23 +58,29 @@ public final class ForgeRegistryPatcher implements ClassPatcher, Opcodes {
             "java/util/HashMap",
             "java/util/Set",
             "java/util/Collection",
-            "java/util/Iterator"
-    );
+            "java/util/Iterator");
 
     private static final Set<String> MAP_MUTATORS = Set.of(
-            "put", "forcePut", "putAll", "putIfAbsent", "setValue",
-            "remove", "clear", "replace", "replaceAll",
-            "compute", "computeIfAbsent", "computeIfPresent", "merge",
-            "retainAll", "removeAll", "removeIf"
-    );
+            "put",
+            "forcePut",
+            "putAll",
+            "putIfAbsent",
+            "setValue",
+            "remove",
+            "clear",
+            "replace",
+            "replaceAll",
+            "compute",
+            "computeIfAbsent",
+            "computeIfPresent",
+            "merge",
+            "retainAll",
+            "removeAll",
+            "removeIf");
 
-    private static final Set<String> BITSET_MUTATORS = Set.of(
-            "set", "clear", "flip", "and", "or", "xor", "andNot"
-    );
+    private static final Set<String> BITSET_MUTATORS = Set.of("set", "clear", "flip", "and", "or", "xor", "andNot");
 
-    private static final Set<String> STATE_FIELDS = Set.of(
-            "ids", "availabilityMap", "defaultValue", "isFrozen"
-    );
+    private static final Set<String> STATE_FIELDS = Set.of("ids", "availabilityMap", "defaultValue", "isFrozen");
 
     @Override
     public String targetInternalName() {
@@ -168,7 +172,12 @@ public final class ForgeRegistryPatcher implements ClassPatcher, Opcodes {
             }
         }
 
-        if (!patchedIter || !patchedGetId || !patchedGetIdRaw || !patchedGetValueInt || !patchedGetRawInt || !patchedAdd3) {
+        if (!patchedIter
+                || !patchedGetId
+                || !patchedGetIdRaw
+                || !patchedGetValueInt
+                || !patchedGetRawInt
+                || !patchedAdd3) {
             TurboConfig.warn("ForgeRegistry method mismatch (iter=" + patchedIter
                     + ", getID=" + patchedGetId + ", getIDRaw=" + patchedGetIdRaw
                     + ", getValueInt=" + patchedGetValueInt + ", getRawInt=" + patchedGetRawInt
@@ -176,8 +185,8 @@ public final class ForgeRegistryPatcher implements ClassPatcher, Opcodes {
             return null;
         }
 
-        TurboConfig.debugLog("Patched " + TARGET + " (syncOwnerHoisted=" + patchedSync
-                + ", invalidatedMethods=" + autoInvalidatedMethods + ")");
+        TurboConfig.debugLog("Patched " + TARGET + " (syncOwnerHoisted=" + patchedSync + ", invalidatedMethods="
+                + autoInvalidatedMethods + ")");
         return ClassPatcher.writeFrames(loader, cn);
     }
 
@@ -285,7 +294,8 @@ public final class ForgeRegistryPatcher implements ClassPatcher, Opcodes {
 
         // Insert stack-neutral `this.ct$invalidateCache()` immediately AFTER each mutating operation.
         // Because `ALOAD 0; INVOKESPECIAL ct$invalidateCache()V` pushes `this` and pops `this` with void return,
-        // any return value already on the operand stack (e.g. from BiMap.put / remove / forcePut) is preserved untouched.
+        // any return value already on the operand stack (e.g. from BiMap.put / remove / forcePut) is preserved
+        // untouched.
         for (AbstractInsnNode site : invalidationPoints) {
             InsnList inv = new InsnList();
             inv.add(new VarInsnNode(ALOAD, 0));
@@ -306,21 +316,11 @@ public final class ForgeRegistryPatcher implements ClassPatcher, Opcodes {
     private static void addCacheFields(ClassNode cn) {
         if (cn.fields.stream().noneMatch(f -> FIELD_ITER_CACHE.equals(f.name))) {
             cn.fields.add(new FieldNode(
-                    ACC_PRIVATE | ACC_TRANSIENT | ACC_VOLATILE,
-                    FIELD_ITER_CACHE,
-                    "[Ljava/lang/Object;",
-                    null,
-                    null
-            ));
+                    ACC_PRIVATE | ACC_TRANSIENT | ACC_VOLATILE, FIELD_ITER_CACHE, "[Ljava/lang/Object;", null, null));
         }
         if (cn.fields.stream().noneMatch(f -> FIELD_FROZEN_SNAP.equals(f.name))) {
             cn.fields.add(new FieldNode(
-                    ACC_PRIVATE | ACC_TRANSIENT | ACC_VOLATILE,
-                    FIELD_FROZEN_SNAP,
-                    SNAPSHOT_DESC,
-                    null,
-                    null
-            ));
+                    ACC_PRIVATE | ACC_TRANSIENT | ACC_VOLATILE, FIELD_FROZEN_SNAP, SNAPSHOT_DESC, null, null));
         }
     }
 
@@ -353,8 +353,12 @@ public final class ForgeRegistryPatcher implements ClassPatcher, Opcodes {
             mv.visitFieldInsn(GETFIELD, TARGET, "ids", "Lcom/google/common/collect/BiMap;");
             mv.visitVarInsn(ALOAD, 0);
             mv.visitFieldInsn(GETFIELD, TARGET, "availabilityMap", "Ljava/util/BitSet;");
-            mv.visitMethodInsn(INVOKESTATIC, HELPER, "buildFrozenSnapshot",
-                    "(Ljava/util/Map;Ljava/util/BitSet;)" + SNAPSHOT_DESC, false);
+            mv.visitMethodInsn(
+                    INVOKESTATIC,
+                    HELPER,
+                    "buildFrozenSnapshot",
+                    "(Ljava/util/Map;Ljava/util/BitSet;)" + SNAPSHOT_DESC,
+                    false);
             mv.visitVarInsn(ASTORE, 1);
 
             mv.visitVarInsn(ALOAD, 0);
@@ -375,13 +379,21 @@ public final class ForgeRegistryPatcher implements ClassPatcher, Opcodes {
 
         if (cn.methods.stream().noneMatch(m -> "ct$resolveActiveOwner".equals(m.name))) {
             // Exact same owner resolution as ForgeRegistry.add(int, V)
-            MethodVisitor mv = cn.visitMethod(ACC_PRIVATE | ACC_STATIC, "ct$resolveActiveOwner",
-                    "()Ljava/lang/String;", null, null);
+            MethodVisitor mv = cn.visitMethod(
+                    ACC_PRIVATE | ACC_STATIC, "ct$resolveActiveOwner", "()Ljava/lang/String;", null, null);
             mv.visitCode();
-            mv.visitMethodInsn(INVOKESTATIC, "net/minecraftforge/fml/common/Loader", "instance",
-                    "()Lnet/minecraftforge/fml/common/Loader;", false);
-            mv.visitMethodInsn(INVOKEVIRTUAL, "net/minecraftforge/fml/common/Loader", "activeModContainer",
-                    "()Lnet/minecraftforge/fml/common/ModContainer;", false);
+            mv.visitMethodInsn(
+                    INVOKESTATIC,
+                    "net/minecraftforge/fml/common/Loader",
+                    "instance",
+                    "()Lnet/minecraftforge/fml/common/Loader;",
+                    false);
+            mv.visitMethodInsn(
+                    INVOKEVIRTUAL,
+                    "net/minecraftforge/fml/common/Loader",
+                    "activeModContainer",
+                    "()Lnet/minecraftforge/fml/common/ModContainer;",
+                    false);
             mv.visitVarInsn(ASTORE, 0);
             mv.visitVarInsn(ALOAD, 0);
             Label returnNull = new Label();
@@ -392,15 +404,22 @@ public final class ForgeRegistryPatcher implements ClassPatcher, Opcodes {
             mv.visitJumpInsn(IFEQ, notFml);
             mv.visitVarInsn(ALOAD, 0);
             mv.visitTypeInsn(CHECKCAST, "net/minecraftforge/fml/common/InjectedModContainer");
-            mv.visitFieldInsn(GETFIELD, "net/minecraftforge/fml/common/InjectedModContainer",
-                    "wrappedContainer", "Lnet/minecraftforge/fml/common/ModContainer;");
+            mv.visitFieldInsn(
+                    GETFIELD,
+                    "net/minecraftforge/fml/common/InjectedModContainer",
+                    "wrappedContainer",
+                    "Lnet/minecraftforge/fml/common/ModContainer;");
             mv.visitTypeInsn(INSTANCEOF, "net/minecraftforge/fml/common/FMLContainer");
             mv.visitJumpInsn(IFNE, returnNull);
 
             mv.visitLabel(notFml);
             mv.visitVarInsn(ALOAD, 0);
-            mv.visitMethodInsn(INVOKEINTERFACE, "net/minecraftforge/fml/common/ModContainer",
-                    "getModId", "()Ljava/lang/String;", true);
+            mv.visitMethodInsn(
+                    INVOKEINTERFACE,
+                    "net/minecraftforge/fml/common/ModContainer",
+                    "getModId",
+                    "()Ljava/lang/String;",
+                    true);
             mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/String", "toLowerCase", "()Ljava/lang/String;", false);
             mv.visitInsn(ARETURN);
 
@@ -445,8 +464,12 @@ public final class ForgeRegistryPatcher implements ClassPatcher, Opcodes {
         mv.visitFieldInsn(GETFIELD, TARGET, "ids", "Lcom/google/common/collect/BiMap;");
         mv.visitVarInsn(ALOAD, 0);
         mv.visitFieldInsn(GETFIELD, TARGET, "availabilityMap", "Ljava/util/BitSet;");
-        mv.visitMethodInsn(INVOKESTATIC, HELPER, "buildValuesSnapshot",
-                "(Ljava/util/Map;Ljava/util/BitSet;)[Ljava/lang/Object;", false);
+        mv.visitMethodInsn(
+                INVOKESTATIC,
+                HELPER,
+                "buildValuesSnapshot",
+                "(Ljava/util/Map;Ljava/util/BitSet;)[Ljava/lang/Object;",
+                false);
         mv.visitVarInsn(ASTORE, 1);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitVarInsn(ALOAD, 1);

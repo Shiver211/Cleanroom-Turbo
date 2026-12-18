@@ -1,32 +1,40 @@
 package com.shiver.cleanroomturbo.runtime.cache;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
 import com.shiver.cleanroomturbo.runtime.integration.RealJarPatchVerificationTest;
-
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.tree.ClassNode;
-
+import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.TimeUnit;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.zip.CRC32;
-
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.tree.ClassNode;
 
 class PersistentLaunchRegressionTest {
-    @Test void builtAgentHitsAcrossFreshJvmsAndInvalidatesChangedRulesAndJarContents(@TempDir Path dir) throws Exception {
+    @Test
+    void builtAgentHitsAcrossFreshJvmsAndInvalidatesChangedRulesAndJarContents(@TempDir Path dir) throws Exception {
         verifyLaunches(dir, "url");
     }
 
-    @Test void foundationLoaderHitsAcrossFreshJvmsAndInvalidatesChangedRulesAndJarContents(@TempDir Path dir) throws Exception {
+    @Test
+    void foundationLoaderHitsAcrossFreshJvmsAndInvalidatesChangedRulesAndJarContents(@TempDir Path dir)
+            throws Exception {
         verifyLaunches(dir, "foundation");
     }
 
     private static void verifyLaunches(Path dir, String loader) throws Exception {
-        try (var game = RealJarPatchVerificationTest.gameLibraries()) { assertNotNull(game); }
+        try (var game = RealJarPatchVerificationTest.gameLibraries()) {
+            assertNotNull(game);
+        }
         Path archive = dir.resolve("sample.jar");
         writeJar(archive, "old");
         var stamp = Files.getLastModifiedTime(archive);
@@ -46,19 +54,43 @@ class PersistentLaunchRegressionTest {
 
     private static String launch(String phase, Path dir, String loader) throws Exception {
         Path javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java.exe");
-        if (!Files.isRegularFile(javaExecutable)) javaExecutable = javaExecutable.resolveSibling("java");
+        if (!Files.isRegularFile(javaExecutable)) {
+            javaExecutable = javaExecutable.resolveSibling("java");
+        }
         Path agent = Path.of("build/libs/cleanroom-turbo.jar").toAbsolutePath();
-        String cp = String.join(java.io.File.pathSeparator, agent.toString(), location(PersistentCacheProbe.class),
-                location(ClassReader.class), location(ClassNode.class));
-        String libraries = System.getenv().getOrDefault("CLEANROOM_TURBO_TEST_LIBS",
-                Path.of(System.getProperty("user.home"), "AppData", "Roaming", "PrismLauncher", "libraries").toString());
+        String cp = String.join(
+                File.pathSeparator,
+                agent.toString(),
+                location(PersistentCacheProbe.class),
+                location(ClassReader.class),
+                location(ClassNode.class));
+        String libraries = System.getenv()
+                .getOrDefault(
+                        "CLEANROOM_TURBO_TEST_LIBS",
+                        Path.of(System.getProperty("user.home"), "AppData", "Roaming", "PrismLauncher", "libraries")
+                                .toString());
         Path output = dir.resolve(phase + ".log");
-        var process = new ProcessBuilder(javaExecutable.toString(), "-Xmx256m", "-javaagent:" + agent + "=cacheDir=" + dir.resolve("cache"),
-                "-Dcleanroomturbo.debug=true", "-Dcleanroomturbo.deobf=false", "-Dcleanroomturbo.discoverer=false",
-                "-Dcleanroomturbo.diskCache=" + !phase.equals("disabled"),
-                "-Dcleanroomturbo.eventbus=false", "-Dcleanroomturbo.registry=false", "-Dcleanroomturbo.resources=false",
-                "-cp", cp, PersistentCacheProbe.class.getName(), phase, dir.toString(), libraries, loader)
-                .redirectErrorStream(true).redirectOutput(output.toFile()).start();
+        var process = new ProcessBuilder(
+                        javaExecutable.toString(),
+                        "-Xmx256m",
+                        "-javaagent:" + agent + "=cacheDir=" + dir.resolve("cache"),
+                        "-Dcleanroomturbo.debug=true",
+                        "-Dcleanroomturbo.deobf=false",
+                        "-Dcleanroomturbo.discoverer=false",
+                        "-Dcleanroomturbo.diskCache=" + !phase.equals("disabled"),
+                        "-Dcleanroomturbo.eventbus=false",
+                        "-Dcleanroomturbo.registry=false",
+                        "-Dcleanroomturbo.resources=false",
+                        "-cp",
+                        cp,
+                        PersistentCacheProbe.class.getName(),
+                        phase,
+                        dir.toString(),
+                        libraries,
+                        loader)
+                .redirectErrorStream(true)
+                .redirectOutput(output.toFile())
+                .start();
         if (!process.waitFor(45, TimeUnit.SECONDS)) {
             process.destroyForcibly();
             fail("Probe timed out: " + Files.readString(output));
@@ -74,7 +106,8 @@ class PersistentLaunchRegressionTest {
     }
 
     private static String location(Class<?> type) throws Exception {
-        return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+        return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI())
+                .toString();
     }
 
     private static void writeJar(Path archive, String field) throws Exception {

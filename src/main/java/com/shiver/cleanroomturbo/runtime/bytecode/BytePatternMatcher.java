@@ -7,8 +7,7 @@ import java.nio.charset.StandardCharsets;
  */
 public final class BytePatternMatcher {
 
-    private BytePatternMatcher() {
-    }
+    private BytePatternMatcher() {}
 
     public static byte[] asciiBytes(String literal) {
         return literal.getBytes(StandardCharsets.US_ASCII);

@@ -1,7 +1,6 @@
 package com.shiver.cleanroomturbo.runtime.bytecode;
 
 import com.shiver.cleanroomturbo.runtime.classloader.ArchiveResourceIndex;
-
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -38,14 +37,17 @@ public final class TransformerRuntimeHelper {
         ClassFileScanner.SuperHeader header;
 
         boolean matches(byte[] bytes) {
-            return prefixLength > 0 && bytes.length >= prefixLength
+            return prefixLength > 0
+                    && bytes.length >= prefixLength
                     && (!wholeInput || bytes.length == prefixLength)
                     && Arrays.equals(prefix, 0, prefixLength, bytes, 0, prefixLength);
         }
 
         boolean contains(byte[] bytes, byte[] pattern, int bit) {
             if ((checkedPatterns & bit) == 0) {
-                if (BytePatternMatcher.containsBytes(bytes, scanStart, scanEnd, pattern)) matchingPatterns |= bit;
+                if (BytePatternMatcher.containsBytes(bytes, scanStart, scanEnd, pattern)) {
+                    matchingPatterns |= bit;
+                }
                 checkedPatterns |= bit;
             }
             return (matchingPatterns & bit) != 0;
@@ -62,8 +64,7 @@ public final class TransformerRuntimeHelper {
         KNOWN_EVENT_SUPER.put(EVENT_INTERNAL, Boolean.TRUE);
     }
 
-    private TransformerRuntimeHelper() {
-    }
+    private TransformerRuntimeHelper() {}
 
     private static LastBytesScan scanBounds(byte[] bytes) {
         LastBytesScan last = LAST_SCAN.get();
@@ -90,7 +91,9 @@ public final class TransformerRuntimeHelper {
             last.scanEnd = bytes.length;
         }
         // 只保存常量池和继承头部；按内容校验，兼容上游原地修改同一数组。
-        if (last.prefix.length < prefixLength) last.prefix = new byte[Math.max(prefixLength, last.prefix.length * 2)];
+        if (last.prefix.length < prefixLength) {
+            last.prefix = new byte[Math.max(prefixLength, last.prefix.length * 2)];
+        }
         System.arraycopy(bytes, 0, last.prefix, 0, prefixLength);
         last.prefixLength = prefixLength;
         last.checkedPatterns = last.matchingPatterns = 0;
@@ -171,8 +174,10 @@ public final class TransformerRuntimeHelper {
         if (superName == null || superName.isEmpty()) {
             return true;
         }
-        if (superName.startsWith("java/") || superName.startsWith("javax/")
-                || superName.startsWith("jdk/") || superName.startsWith("sun/")
+        if (superName.startsWith("java/")
+                || superName.startsWith("javax/")
+                || superName.startsWith("jdk/")
+                || superName.startsWith("sun/")
                 || superName.startsWith("net/minecraft/")) {
             return true;
         }
@@ -223,7 +228,9 @@ public final class TransformerRuntimeHelper {
                 header = ArchiveResourceIndex.getRawClassHeaderQuiet(loader, cur);
                 if (header == null) {
                     byte[] bytes = readRawClassBytes(loader, cur);
-                    if (bytes == null) return -1;
+                    if (bytes == null) {
+                        return -1;
+                    }
                     header = ClassFileScanner.readSuperAndInterfaces(bytes);
                 }
                 if (header != null) {

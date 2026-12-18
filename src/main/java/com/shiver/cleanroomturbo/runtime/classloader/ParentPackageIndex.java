@@ -21,8 +21,7 @@ public final class ParentPackageIndex {
 
     private static volatile Set<String> parentPackages;
 
-    private ParentPackageIndex() {
-    }
+    private ParentPackageIndex() {}
 
     public static boolean mayExistInParent(String className) {
         if (className == null || className.isEmpty()) {
@@ -71,7 +70,9 @@ public final class ParentPackageIndex {
         if (cp != null && !cp.isEmpty()) {
             String[] entries = cp.split(File.pathSeparator);
             for (String entry : entries) {
-                if (entry.isEmpty()) continue;
+                if (entry.isEmpty()) {
+                    continue;
+                }
                 File f = new File(entry);
                 if (f.isFile()) {
                     indexJarPackages(f, pkgs);
@@ -91,9 +92,13 @@ public final class ParentPackageIndex {
             while (entries.hasMoreElements()) {
                 JarEntry e = entries.nextElement();
                 String name = e.getName();
-                if (!name.endsWith(".class")) continue;
+                if (!name.endsWith(".class")) {
+                    continue;
+                }
                 int slash = name.lastIndexOf('/');
-                if (slash <= 0) continue;
+                if (slash <= 0) {
+                    continue;
+                }
                 String dir = name.substring(0, slash);
                 if (!dir.equals(lastSlashDir)) {
                     lastSlashDir = dir;
@@ -107,7 +112,8 @@ public final class ParentPackageIndex {
 
     private static void indexDirPackages(Path root, Set<String> pkgs) {
         try (Stream<Path> walk = Files.walk(root)) {
-            walk.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith(".class"))
+            walk.filter(p ->
+                            Files.isRegularFile(p) && p.getFileName().toString().endsWith(".class"))
                     .forEach(p -> {
                         Path rel = root.relativize(p.getParent());
                         if (rel != null && !rel.toString().isEmpty()) {

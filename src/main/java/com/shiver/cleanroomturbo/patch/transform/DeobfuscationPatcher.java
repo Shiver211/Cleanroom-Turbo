@@ -2,7 +2,6 @@ package com.shiver.cleanroomturbo.patch.transform;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
-
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
@@ -12,6 +11,7 @@ import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.FieldNode;
 import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
+import org.objectweb.asm.tree.IntInsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.MethodInsnNode;
@@ -33,19 +33,24 @@ import org.objectweb.asm.tree.VarInsnNode;
  */
 public final class DeobfuscationPatcher implements Opcodes {
 
-    public static final String TARGET_TRANSFORMER = "net/minecraftforge/fml/common/asm/transformers/DeobfuscationTransformer";
-    public static final String TARGET_REMAPPER = "net/minecraftforge/fml/common/asm/transformers/deobf/FMLDeobfuscatingRemapper";
+    public static final String TARGET_TRANSFORMER =
+            "net/minecraftforge/fml/common/asm/transformers/DeobfuscationTransformer";
+    public static final String TARGET_REMAPPER =
+            "net/minecraftforge/fml/common/asm/transformers/deobf/FMLDeobfuscatingRemapper";
     private static final String HELPER = "com/shiver/cleanroomturbo/runtime/bytecode/DeobfRuntimeHelper";
     private static final String HEADER = "com/shiver/cleanroomturbo/runtime/bytecode/ClassFileScanner$SuperHeader";
 
-    private DeobfuscationPatcher() {
-    }
+    private DeobfuscationPatcher() {}
 
     /** Scope the raw input without replacing the caller's dispatcher, returns or exception policy. */
     public static boolean scopeRawTransform(MethodNode method) {
-        if ((method.access & (ACC_STATIC | ACC_ABSTRACT | ACC_NATIVE)) != 0) return false;
+        if ((method.access & (ACC_STATIC | ACC_ABSTRACT | ACC_NATIVE)) != 0) {
+            return false;
+        }
         int previous = method.maxLocals++;
-        LabelNode start = new LabelNode(), success = new LabelNode(), failure = new LabelNode();
+        LabelNode start = new LabelNode();
+        LabelNode success = new LabelNode();
+        LabelNode failure = new LabelNode();
         for (AbstractInsnNode insn : method.instructions.toArray()) {
             if (insn.getOpcode() == ARETURN) {
                 // All normal exits carry the byte[] on the operand stack.
@@ -58,7 +63,7 @@ public final class DeobfuscationPatcher implements Opcodes {
         enter.add(new VarInsnNode(ASTORE, previous));
         enter.add(start);
         method.instructions.insert(enter);
-        for (LabelNode exit : new LabelNode[]{success, failure}) {
+        for (LabelNode exit : new LabelNode[] {success, failure}) {
             method.instructions.add(exit);
             method.instructions.add(new VarInsnNode(ALOAD, previous));
             method.instructions.add(new MethodInsnNode(INVOKESTATIC, HELPER, "exitTransform", "([B)V", false));
@@ -97,8 +102,7 @@ public final class DeobfuscationPatcher implements Opcodes {
             }
             boolean patched = false;
             for (MethodNode mn : cn.methods) {
-                if ("transform".equals(mn.name)
-                        && "(Ljava/lang/String;Ljava/lang/String;[B)[B".equals(mn.desc)) {
+                if ("transform".equals(mn.name) && "(Ljava/lang/String;Ljava/lang/String;[B)[B".equals(mn.desc)) {
                     patched = patchTransformer(mn);
                     break;
                 }
@@ -112,19 +116,19 @@ public final class DeobfuscationPatcher implements Opcodes {
         }
 
         private static boolean patchTransformer(MethodNode mn) {
-            // Avoid compile-time constant folding so Shadow relocation of org.objectweb.asm does not rewrite the match target.
+            // Avoid compile-time constant folding so Shadow relocation of org.objectweb.asm does not rewrite the match
+            // target.
             String asmClassReader = String.join("/", "org", "objectweb", "asm", "ClassReader");
             for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-                if (insn instanceof TypeInsnNode tin && tin.getOpcode() == NEW
-                        && asmClassReader.equals(tin.desc)) {
+                if (insn instanceof TypeInsnNode tin && tin.getOpcode() == NEW && asmClassReader.equals(tin.desc)) {
                     InsnList skipCheck = new InsnList();
                     LabelNode needDeobf = new LabelNode();
                     skipCheck.add(new VarInsnNode(ALOAD, 1)); // name
                     skipCheck.add(new VarInsnNode(ALOAD, 3)); // basicClass
                     skipCheck.add(new VarInsnNode(ALOAD, 0));
                     skipCheck.add(new FieldInsnNode(GETFIELD, TARGET_TRANSFORMER, "deobfuscatedEnvironment", "Z"));
-                    skipCheck.add(new MethodInsnNode(INVOKESTATIC, HELPER, "canSkipDeobf",
-                            "(Ljava/lang/String;[BZ)Z", false));
+                    skipCheck.add(new MethodInsnNode(
+                            INVOKESTATIC, HELPER, "canSkipDeobf", "(Ljava/lang/String;[BZ)Z", false));
                     skipCheck.add(new JumpInsnNode(IFEQ, needDeobf));
                     skipCheck.add(new VarInsnNode(ALOAD, 3));
                     skipCheck.add(new InsnNode(ARETURN));
@@ -211,14 +215,14 @@ public final class DeobfuscationPatcher implements Opcodes {
                 }
             }
             if (!hasAccept) {
-                MethodNode accept = new MethodNode(ACC_PUBLIC | ACC_SYNTHETIC, "accept",
-                        "(Ljava/lang/Object;)V", null, null);
+                MethodNode accept =
+                        new MethodNode(ACC_PUBLIC | ACC_SYNTHETIC, "accept", "(Ljava/lang/Object;)V", null, null);
                 accept.visitCode();
                 accept.visitVarInsn(ALOAD, 0);
                 accept.visitVarInsn(ALOAD, 1);
                 accept.visitTypeInsn(CHECKCAST, "java/lang/String");
-                accept.visitMethodInsn(INVOKEVIRTUAL, TARGET_REMAPPER,
-                        "findAndMergeSuperMaps", "(Ljava/lang/String;)V", false);
+                accept.visitMethodInsn(
+                        INVOKEVIRTUAL, TARGET_REMAPPER, "findAndMergeSuperMaps", "(Ljava/lang/String;)V", false);
                 accept.visitInsn(RETURN);
                 accept.visitMaxs(2, 2);
                 accept.visitEnd();
@@ -229,23 +233,31 @@ public final class DeobfuscationPatcher implements Opcodes {
                     cn.interfaces.add("java/util/function/BiFunction");
                 }
                 if (!hasBiApply) {
-                    MethodNode apply = new MethodNode(ACC_PUBLIC | ACC_SYNTHETIC, "apply",
-                            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", null, null);
+                    MethodNode apply = new MethodNode(
+                            ACC_PUBLIC | ACC_SYNTHETIC,
+                            "apply",
+                            "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                            null,
+                            null);
                     apply.visitCode();
                     apply.visitVarInsn(ALOAD, 0);
                     apply.visitVarInsn(ALOAD, 1);
                     apply.visitTypeInsn(CHECKCAST, "java/lang/String");
                     apply.visitVarInsn(ALOAD, 2);
                     apply.visitTypeInsn(CHECKCAST, "java/lang/String");
-                    apply.visitMethodInsn(INVOKEVIRTUAL, TARGET_REMAPPER,
-                            "getFieldType", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", false);
+                    apply.visitMethodInsn(
+                            INVOKEVIRTUAL,
+                            TARGET_REMAPPER,
+                            "getFieldType",
+                            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                            false);
                     Label isNull = new Label();
                     apply.visitInsn(DUP);
                     apply.visitJumpInsn(IFNULL, isNull);
                     apply.visitVarInsn(ALOAD, 0);
                     apply.visitInsn(SWAP);
-                    apply.visitMethodInsn(INVOKEVIRTUAL, TARGET_REMAPPER,
-                            "mapDesc", "(Ljava/lang/String;)Ljava/lang/String;", false);
+                    apply.visitMethodInsn(
+                            INVOKEVIRTUAL, TARGET_REMAPPER, "mapDesc", "(Ljava/lang/String;)Ljava/lang/String;", false);
                     apply.visitLabel(isNull);
                     apply.visitInsn(ARETURN);
                     apply.visitMaxs(3, 3);
@@ -262,23 +274,34 @@ public final class DeobfuscationPatcher implements Opcodes {
                     ret = insn;
                 }
             }
-            if (ret == null) return false;
+            if (ret == null) {
+                return false;
+            }
             InsnList add = new InsnList();
             // ConcurrentHashMap.newKeySet() for negativeCacheMethods and negativeCacheFields
             add.add(new VarInsnNode(ALOAD, 0));
-            add.add(new MethodInsnNode(INVOKESTATIC, "java/util/concurrent/ConcurrentHashMap",
-                    "newKeySet", "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;", false));
+            add.add(new MethodInsnNode(
+                    INVOKESTATIC,
+                    "java/util/concurrent/ConcurrentHashMap",
+                    "newKeySet",
+                    "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
+                    false));
             add.add(new FieldInsnNode(PUTFIELD, TARGET_REMAPPER, "negativeCacheMethods", "Ljava/util/Set;"));
             add.add(new VarInsnNode(ALOAD, 0));
-            add.add(new MethodInsnNode(INVOKESTATIC, "java/util/concurrent/ConcurrentHashMap",
-                    "newKeySet", "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;", false));
+            add.add(new MethodInsnNode(
+                    INVOKESTATIC,
+                    "java/util/concurrent/ConcurrentHashMap",
+                    "newKeySet",
+                    "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
+                    false));
             add.add(new FieldInsnNode(PUTFIELD, TARGET_REMAPPER, "negativeCacheFields", "Ljava/util/Set;"));
             if (hasFieldDescriptions) {
                 add.add(new VarInsnNode(ALOAD, 0));
                 add.add(new TypeInsnNode(NEW, "java/util/concurrent/ConcurrentHashMap"));
                 add.add(new InsnNode(DUP));
-                add.add(new org.objectweb.asm.tree.IntInsnNode(SIPUSH, 512));
-                add.add(new MethodInsnNode(INVOKESPECIAL, "java/util/concurrent/ConcurrentHashMap", "<init>", "(I)V", false));
+                add.add(new IntInsnNode(SIPUSH, 512));
+                add.add(new MethodInsnNode(
+                        INVOKESPECIAL, "java/util/concurrent/ConcurrentHashMap", "<init>", "(I)V", false));
                 add.add(new FieldInsnNode(PUTFIELD, TARGET_REMAPPER, "fieldDescriptions", "Ljava/util/Map;"));
             }
             mn.instructions.insertBefore(ret, add);
@@ -292,7 +315,9 @@ public final class DeobfuscationPatcher implements Opcodes {
                     ret = insn;
                 }
             }
-            if (ret == null) return false;
+            if (ret == null) {
+                return false;
+            }
 
             InsnList add = new InsnList();
             // Replace methodNameMaps / fieldNameMaps with pre-sized ConcurrentHashMap
@@ -304,9 +329,10 @@ public final class DeobfuscationPatcher implements Opcodes {
             add.add(new MethodInsnNode(INVOKEINTERFACE, "java/util/Map", "size", "()I", true));
             add.add(new InsnNode(ICONST_2));
             add.add(new InsnNode(IMUL));
-            add.add(new org.objectweb.asm.tree.IntInsnNode(SIPUSH, 256));
+            add.add(new IntInsnNode(SIPUSH, 256));
             add.add(new MethodInsnNode(INVOKESTATIC, "java/lang/Math", "max", "(II)I", false));
-            add.add(new MethodInsnNode(INVOKESPECIAL, "java/util/concurrent/ConcurrentHashMap", "<init>", "(I)V", false));
+            add.add(new MethodInsnNode(
+                    INVOKESPECIAL, "java/util/concurrent/ConcurrentHashMap", "<init>", "(I)V", false));
             add.add(new FieldInsnNode(PUTFIELD, TARGET_REMAPPER, "methodNameMaps", "Ljava/util/Map;"));
 
             add.add(new VarInsnNode(ALOAD, 0));
@@ -317,15 +343,17 @@ public final class DeobfuscationPatcher implements Opcodes {
             add.add(new MethodInsnNode(INVOKEINTERFACE, "java/util/Map", "size", "()I", true));
             add.add(new InsnNode(ICONST_2));
             add.add(new InsnNode(IMUL));
-            add.add(new org.objectweb.asm.tree.IntInsnNode(SIPUSH, 256));
+            add.add(new IntInsnNode(SIPUSH, 256));
             add.add(new MethodInsnNode(INVOKESTATIC, "java/lang/Math", "max", "(II)I", false));
-            add.add(new MethodInsnNode(INVOKESPECIAL, "java/util/concurrent/ConcurrentHashMap", "<init>", "(I)V", false));
+            add.add(new MethodInsnNode(
+                    INVOKESPECIAL, "java/util/concurrent/ConcurrentHashMap", "<init>", "(I)V", false));
             add.add(new FieldInsnNode(PUTFIELD, TARGET_REMAPPER, "fieldNameMaps", "Ljava/util/Map;"));
 
             // Register maps with DeobfRuntimeHelper.onSetup(...)
             add.add(new VarInsnNode(ALOAD, 0));
             add.add(new VarInsnNode(ALOAD, 0));
-            add.add(new FieldInsnNode(GETFIELD, TARGET_REMAPPER, "classNameBiMap", "Lcom/google/common/collect/BiMap;"));
+            add.add(new FieldInsnNode(
+                    GETFIELD, TARGET_REMAPPER, "classNameBiMap", "Lcom/google/common/collect/BiMap;"));
             add.add(new VarInsnNode(ALOAD, 0));
             add.add(new FieldInsnNode(GETFIELD, TARGET_REMAPPER, "rawMethodMaps", "Ljava/util/Map;"));
             add.add(new VarInsnNode(ALOAD, 0));
@@ -334,7 +362,10 @@ public final class DeobfuscationPatcher implements Opcodes {
             add.add(new FieldInsnNode(GETFIELD, TARGET_REMAPPER, "methodNameMaps", "Ljava/util/Map;"));
             add.add(new VarInsnNode(ALOAD, 0));
             add.add(new FieldInsnNode(GETFIELD, TARGET_REMAPPER, "fieldNameMaps", "Ljava/util/Map;"));
-            add.add(new MethodInsnNode(INVOKESTATIC, HELPER, "onSetup",
+            add.add(new MethodInsnNode(
+                    INVOKESTATIC,
+                    HELPER,
+                    "onSetup",
                     "(Ljava/lang/Object;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;)V",
                     false));
 
@@ -378,15 +409,23 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitFieldInsn(GETFIELD, TARGET_REMAPPER, "methodNameMaps", "Ljava/util/Map;");
             mv.visitVarInsn(ALOAD, 1);
             mv.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "emptyMap", "()Ljava/util/Map;", false);
-            mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Map", "put",
-                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", true);
+            mv.visitMethodInsn(
+                    INVOKEINTERFACE,
+                    "java/util/Map",
+                    "put",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                    true);
             mv.visitInsn(POP);
             mv.visitVarInsn(ALOAD, 0);
             mv.visitFieldInsn(GETFIELD, TARGET_REMAPPER, "fieldNameMaps", "Ljava/util/Map;");
             mv.visitVarInsn(ALOAD, 1);
             mv.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "emptyMap", "()Ljava/util/Map;", false);
-            mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Map", "put",
-                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", true);
+            mv.visitMethodInsn(
+                    INVOKEINTERFACE,
+                    "java/util/Map",
+                    "put",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                    true);
             mv.visitInsn(POP);
             mv.visitLabel(retLabel);
             mv.visitInsn(RETURN);
@@ -401,8 +440,8 @@ public final class DeobfuscationPatcher implements Opcodes {
             Label callMerge = new Label();
             // Fast path: reuse SuperHeader already cached during findClass / canSkipDeobf / mergeSuperMaps
             mv.visitVarInsn(ALOAD, 1);
-            mv.visitMethodInsn(INVOKESTATIC, HELPER, "getCachedSuperHeader",
-                    "(Ljava/lang/String;)L" + HEADER + ";", false);
+            mv.visitMethodInsn(
+                    INVOKESTATIC, HELPER, "getCachedSuperHeader", "(Ljava/lang/String;)L" + HEADER + ";", false);
             mv.visitVarInsn(ASTORE, 5);
             mv.visitVarInsn(ALOAD, 5);
             Label cacheMiss = new Label();
@@ -417,24 +456,32 @@ public final class DeobfuscationPatcher implements Opcodes {
 
             mv.visitLabel(cacheMiss);
             mv.visitLabel(tryStart);
-            mv.visitFieldInsn(GETSTATIC, "net/minecraftforge/fml/common/patcher/ClassPatchManager", "INSTANCE",
+            mv.visitFieldInsn(
+                    GETSTATIC,
+                    "net/minecraftforge/fml/common/patcher/ClassPatchManager",
+                    "INSTANCE",
                     "Lnet/minecraftforge/fml/common/patcher/ClassPatchManager;");
             mv.visitVarInsn(ALOAD, 1);
             mv.visitVarInsn(ALOAD, 0);
             mv.visitVarInsn(ALOAD, 1);
             mv.visitMethodInsn(INVOKEVIRTUAL, TARGET_REMAPPER, "map", "(Ljava/lang/String;)Ljava/lang/String;", false);
             mv.visitVarInsn(ALOAD, 0);
-            mv.visitFieldInsn(GETFIELD, TARGET_REMAPPER, "classLoader", "Lnet/minecraft/launchwrapper/LaunchClassLoader;");
-            mv.visitMethodInsn(INVOKEVIRTUAL, "net/minecraftforge/fml/common/patcher/ClassPatchManager",
-                    "getPatchedResource", "(Ljava/lang/String;Ljava/lang/String;Lnet/minecraft/launchwrapper/LaunchClassLoader;)[B", false);
+            mv.visitFieldInsn(
+                    GETFIELD, TARGET_REMAPPER, "classLoader", "Lnet/minecraft/launchwrapper/LaunchClassLoader;");
+            mv.visitMethodInsn(
+                    INVOKEVIRTUAL,
+                    "net/minecraftforge/fml/common/patcher/ClassPatchManager",
+                    "getPatchedResource",
+                    "(Ljava/lang/String;Ljava/lang/String;Lnet/minecraft/launchwrapper/LaunchClassLoader;)[B",
+                    false);
             mv.visitVarInsn(ASTORE, 4);
 
             mv.visitVarInsn(ALOAD, 4);
             mv.visitJumpInsn(IFNULL, callMerge);
             mv.visitVarInsn(ALOAD, 1);
             mv.visitVarInsn(ALOAD, 4);
-            mv.visitMethodInsn(INVOKESTATIC, HELPER, "readAndCacheSuperHeader",
-                    "(Ljava/lang/String;[B)L" + HEADER + ";", false);
+            mv.visitMethodInsn(
+                    INVOKESTATIC, HELPER, "readAndCacheSuperHeader", "(Ljava/lang/String;[B)L" + HEADER + ";", false);
             mv.visitVarInsn(ASTORE, 5);
             mv.visitVarInsn(ALOAD, 5);
             mv.visitJumpInsn(IFNULL, callMerge);
@@ -451,17 +498,26 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitVarInsn(ALOAD, 1);
             mv.visitVarInsn(ALOAD, 2);
             mv.visitVarInsn(ALOAD, 3);
-            mv.visitMethodInsn(INVOKEVIRTUAL, TARGET_REMAPPER, "mergeSuperMaps",
-                    "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V", false);
+            mv.visitMethodInsn(
+                    INVOKEVIRTUAL,
+                    TARGET_REMAPPER,
+                    "mergeSuperMaps",
+                    "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V",
+                    false);
             mv.visitInsn(RETURN);
 
             mv.visitLabel(catchIO);
             mv.visitVarInsn(ASTORE, 4);
-            mv.visitFieldInsn(GETSTATIC, "net/minecraftforge/fml/common/FMLLog", "log", "Lorg/apache/logging/log4j/Logger;");
+            mv.visitFieldInsn(
+                    GETSTATIC, "net/minecraftforge/fml/common/FMLLog", "log", "Lorg/apache/logging/log4j/Logger;");
             mv.visitLdcInsn("Error getting patched resource:");
             mv.visitVarInsn(ALOAD, 4);
-            mv.visitMethodInsn(INVOKEINTERFACE, "org/apache/logging/log4j/Logger", "error",
-                    "(Ljava/lang/String;Ljava/lang/Throwable;)V", true);
+            mv.visitMethodInsn(
+                    INVOKEINTERFACE,
+                    "org/apache/logging/log4j/Logger",
+                    "error",
+                    "(Ljava/lang/String;Ljava/lang/Throwable;)V",
+                    true);
             mv.visitInsn(RETURN);
 
             mv.visitMaxs(5, 6);
@@ -487,7 +543,8 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitMethodInsn(INVOKEINTERFACE, "com/google/common/collect/BiMap", "isEmpty", "()Z", true);
             mv.visitJumpInsn(IFNE, retEarly);
             mv.visitVarInsn(ALOAD, 2);
-            mv.visitMethodInsn(INVOKESTATIC, "com/google/common/base/Strings", "isNullOrEmpty", "(Ljava/lang/String;)Z", false);
+            mv.visitMethodInsn(
+                    INVOKESTATIC, "com/google/common/base/Strings", "isNullOrEmpty", "(Ljava/lang/String;)Z", false);
             mv.visitJumpInsn(IFEQ, new Label()); // Wait: we need a clean label here! Let's write cleanly below.
 
             // Re-clear instructions & emit with explicit Label objects
@@ -503,7 +560,8 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitMethodInsn(INVOKEINTERFACE, "com/google/common/collect/BiMap", "isEmpty", "()Z", true);
             mv.visitJumpInsn(IFNE, retEarly2);
             mv.visitVarInsn(ALOAD, 2);
-            mv.visitMethodInsn(INVOKESTATIC, "com/google/common/base/Strings", "isNullOrEmpty", "(Ljava/lang/String;)Z", false);
+            mv.visitMethodInsn(
+                    INVOKESTATIC, "com/google/common/base/Strings", "isNullOrEmpty", "(Ljava/lang/String;)Z", false);
             mv.visitJumpInsn(IFEQ, checkIfaceNull);
             mv.visitLabel(retEarly2);
             mv.visitInsn(RETURN);
@@ -513,8 +571,12 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitVarInsn(ALOAD, 1);
             mv.visitVarInsn(ALOAD, 2);
             mv.visitVarInsn(ALOAD, 3);
-            mv.visitMethodInsn(INVOKESTATIC, HELPER, "recordSuperHeader",
-                    "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V", false);
+            mv.visitMethodInsn(
+                    INVOKESTATIC,
+                    HELPER,
+                    "recordSuperHeader",
+                    "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;)V",
+                    false);
             mv.visitInsn(ACONST_NULL);
             mv.visitVarInsn(ASTORE, 4);
             mv.visitInsn(ACONST_NULL);
@@ -690,11 +752,19 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitJumpInsn(GOTO, mPut);
             mv.visitLabel(mCopy);
             mv.visitVarInsn(ALOAD, 4);
-            mv.visitMethodInsn(INVOKESTATIC, "com/google/common/collect/ImmutableMap", "copyOf",
-                    "(Ljava/util/Map;)Lcom/google/common/collect/ImmutableMap;", false);
+            mv.visitMethodInsn(
+                    INVOKESTATIC,
+                    "com/google/common/collect/ImmutableMap",
+                    "copyOf",
+                    "(Ljava/util/Map;)Lcom/google/common/collect/ImmutableMap;",
+                    false);
             mv.visitLabel(mPut);
-            mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Map", "put",
-                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", true);
+            mv.visitMethodInsn(
+                    INVOKEINTERFACE,
+                    "java/util/Map",
+                    "put",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                    true);
             mv.visitInsn(POP);
 
             mv.visitVarInsn(ALOAD, 0);
@@ -708,11 +778,19 @@ public final class DeobfuscationPatcher implements Opcodes {
             mv.visitJumpInsn(GOTO, fPut);
             mv.visitLabel(fCopy);
             mv.visitVarInsn(ALOAD, 5);
-            mv.visitMethodInsn(INVOKESTATIC, "com/google/common/collect/ImmutableMap", "copyOf",
-                    "(Ljava/util/Map;)Lcom/google/common/collect/ImmutableMap;", false);
+            mv.visitMethodInsn(
+                    INVOKESTATIC,
+                    "com/google/common/collect/ImmutableMap",
+                    "copyOf",
+                    "(Ljava/util/Map;)Lcom/google/common/collect/ImmutableMap;",
+                    false);
             mv.visitLabel(fPut);
-            mv.visitMethodInsn(INVOKEINTERFACE, "java/util/Map", "put",
-                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", true);
+            mv.visitMethodInsn(
+                    INVOKEINTERFACE,
+                    "java/util/Map",
+                    "put",
+                    "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;",
+                    true);
             mv.visitInsn(POP);
 
             // DeobfRuntimeHelper.recordMergedType(type, methodMap != null || fieldMap != null);

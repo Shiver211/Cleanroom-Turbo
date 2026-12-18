@@ -16,24 +16,36 @@ public final class RawClassDiskCache {
         this.fingerprints = fingerprints;
     }
 
-    Archive forArchive(Path archive) { return new Archive(fingerprints.hash(archive)); }
+    Archive forArchive(Path archive) {
+        return new Archive(fingerprints.hash(archive));
+    }
 
     public final class Archive {
         private final CompletableFuture<String> hash;
 
-        private Archive(CompletableFuture<String> hash) { this.hash = hash; }
+        private Archive(CompletableFuture<String> hash) {
+            this.hash = hash;
+        }
 
         public byte[] get(String entry) {
-            if (bytes.isClosed()) return null;
+            if (bytes.isClosed()) {
+                return null;
+            }
             String digest = hash.getNow(null);
             return digest == null ? null : bytes.get(digest + "/" + entry);
         }
 
         public void record(String entry, byte[] raw) {
-            if (bytes.isClosed()) return;
-            if (raw.length > 16 * 1024 * 1024) return;
+            if (bytes.isClosed()) {
+                return;
+            }
+            if (raw.length > 16 * 1024 * 1024) {
+                return;
+            }
             String ready = hash.getNow(null);
-            if (ready != null && bytes.contains(ready + "/" + entry)) return;
+            if (ready != null && bytes.contains(ready + "/" + entry)) {
+                return;
+            }
             long retained = pendingBytes.addAndGet(raw.length);
             if (retained > MAX_HASH_PENDING) {
                 pendingBytes.addAndGet(-raw.length);
@@ -44,9 +56,13 @@ public final class RawClassDiskCache {
                 try {
                     if (digest != null) {
                         String key = digest + "/" + entry;
-                        if (!bytes.contains(key)) bytes.putOwned(key, owned);
+                        if (!bytes.contains(key)) {
+                            bytes.putOwned(key, owned);
+                        }
                     }
-                } finally { pendingBytes.addAndGet(-owned.length); }
+                } finally {
+                    pendingBytes.addAndGet(-owned.length);
+                }
             });
         }
     }

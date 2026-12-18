@@ -2,16 +2,15 @@ package com.shiver.cleanroomturbo.patch.forge;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
-
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldNode;
+import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
-import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.VarInsnNode;
 
 /**
@@ -32,8 +31,7 @@ public final class LoadContextPatcher implements Opcodes {
     private static final String RAW_LC_METHOD = "ct$rawActiveContainer";
     private static final String RAW_LOADER_METHOD = "ct$rawActiveModContainer";
 
-    private LoadContextPatcher() {
-    }
+    private LoadContextPatcher() {}
 
     public static final class LoadControllerPatcher implements ClassPatcher {
         @Override
@@ -52,16 +50,24 @@ public final class LoadContextPatcher implements Opcodes {
             for (MethodNode method : cn.methods) {
                 if (method.name.equals("distributeStateMessage")
                         && method.desc.equals("(Lnet/minecraftforge/fml/common/LoaderState;[Ljava/lang/Object;)V")) {
-                    for (AbstractInsnNode insn : method.instructions.toArray()) if (insn.getOpcode() == RETURN) {
-                        InsnList hook = new InsnList();
-                        hook.add(new VarInsnNode(ALOAD, 1));
-                        hook.add(new MethodInsnNode(INVOKESTATIC, "com/shiver/cleanroomturbo/runtime/cache/RuntimeDiskCaches",
-                                "onLoaderState", "(Ljava/lang/Object;)V", false));
-                        method.instructions.insertBefore(insn, hook);
+                    for (AbstractInsnNode insn : method.instructions.toArray()) {
+                        if (insn.getOpcode() == RETURN) {
+                            InsnList hook = new InsnList();
+                            hook.add(new VarInsnNode(ALOAD, 1));
+                            hook.add(new MethodInsnNode(
+                                    INVOKESTATIC,
+                                    "com/shiver/cleanroomturbo/runtime/cache/RuntimeDiskCaches",
+                                    "onLoaderState",
+                                    "(Ljava/lang/Object;)V",
+                                    false));
+                            method.instructions.insertBefore(insn, hook);
+                        }
                     }
                 }
             }
-            if (!TurboConfig.isEventBusEnabled()) return ClassPatcher.writeFrames(loader, cn);
+            if (!TurboConfig.isEventBusEnabled()) {
+                return ClassPatcher.writeFrames(loader, cn);
+            }
             boolean hasField = false;
             for (FieldNode fn : cn.fields) {
                 if ("activeContainer".equals(fn.name) && MOD_CONTAINER_DESC.equals(fn.desc)) {
@@ -120,8 +126,8 @@ public final class LoadContextPatcher implements Opcodes {
                 mv.visitInsn(DUP);
                 Label isNull = new Label();
                 mv.visitJumpInsn(IFNULL, isNull);
-                mv.visitMethodInsn(INVOKEVIRTUAL, TARGET_LOAD_CONTROLLER, RAW_LC_METHOD,
-                        "()" + MOD_CONTAINER_DESC, false);
+                mv.visitMethodInsn(
+                        INVOKEVIRTUAL, TARGET_LOAD_CONTROLLER, RAW_LC_METHOD, "()" + MOD_CONTAINER_DESC, false);
                 mv.visitInsn(ARETURN);
                 mv.visitLabel(isNull);
                 mv.visitInsn(POP);

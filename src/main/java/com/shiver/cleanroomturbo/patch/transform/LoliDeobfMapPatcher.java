@@ -2,7 +2,6 @@ package com.shiver.cleanroomturbo.patch.transform;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
-
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.InsnNode;
@@ -37,7 +36,8 @@ public final class LoliDeobfMapPatcher implements ClassPatcher, Opcodes {
     public byte[] patch(ClassLoader loader, byte[] basicClass) {
         ClassNode cn = ClassPatcher.readTree(basicClass);
         for (MethodNode mn : cn.methods) {
-            if ("of".equals(mn.name) && "(Ljava/util/Map;Z)Ljava/util/Map;".equals(mn.desc)
+            if ("of".equals(mn.name)
+                    && "(Ljava/util/Map;Z)Ljava/util/Map;".equals(mn.desc)
                     && (mn.access & ACC_STATIC) != 0) {
                 mn.instructions.clear();
                 mn.tryCatchBlocks.clear();

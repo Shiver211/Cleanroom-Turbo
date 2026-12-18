@@ -12,8 +12,9 @@ import java.util.Set;
  * Runtime helper for {@code net.minecraftforge.fml.common.eventhandler.EventBus#register(Object)}.
  * <p>
  * Cleanroom's {@code EventBus.register} iterates every public method of {@code scanTarget},
- * intentionally throws {@link NoSuchMethodException} via a dummy {@code getDeclaredMethod("forceClassLoadingForDeclaredMethods", ...)}
- * call, and probes every supertype in {@code supers} via {@code Class.getDeclaredMethod(...)},
+ * intentionally throws {@link NoSuchMethodException} via a dummy
+ * {@code getDeclaredMethod("forceClassLoadingForDeclaredMethods", ...)} call,
+ * and probes every supertype in {@code supers} via {@code Class.getDeclaredMethod(...)},
  * capturing tens of thousands of stack traces during modpack startup.
  * <p>
  * This helper replaces that probing loop with a per-class {@link ClassValue} index built once
@@ -44,20 +45,22 @@ public final class EventBusRuntimeHelper {
         }
     };
 
-    private EventBusRuntimeHelper() {
-    }
+    private EventBusRuntimeHelper() {}
 
     /**
      * Collects all {@code @SubscribeEvent}-annotated {@link Method}s to register for {@code scanTarget},
      * matching the exact order and validation behavior of Cleanroom's {@code EventBus.register(Object)}.
      *
-     * @param scanTarget      class whose public methods are inspected ({@code (Class<?>) target} if static, else {@code target.getClass()})
-     * @param supers          ordered set of supertypes ({@code Set.of(target)} if static, else {@code TypeToken.of(scanTarget).getTypes().rawTypes()})
-     * @param isStatic        whether only static methods (true) or only instance methods (false) should be registered
-     * @param subscribeClass  {@code net.minecraftforge.fml.common.eventhandler.SubscribeEvent.class}
-     * @param eventClass      {@code net.minecraftforge.fml.common.eventhandler.Event.class}
-     * @return array of resolved {@code real} methods to pass to {@code EventBus.register(eventType, target, real, owner)}
-     * @throws IllegalArgumentException if any matched {@code @SubscribeEvent} method has invalid parameter count or non-{@code Event} parameter
+     * @param scanTarget     class whose public methods are inspected ({@code (Class<?>) target} if static,
+     *                       else {@code target.getClass()})
+     * @param supers         ordered set of supertypes ({@code Set.of(target)} if static,
+     *                       else {@code TypeToken.of(scanTarget).getTypes().rawTypes()})
+     * @param isStatic       whether only static methods (true) or only instance methods (false) should be registered
+     * @param subscribeClass {@code net.minecraftforge.fml.common.eventhandler.SubscribeEvent.class}
+     * @param eventClass     {@code net.minecraftforge.fml.common.eventhandler.Event.class}
+     * @return array of resolved {@code real} methods for {@code EventBus.register(eventType, target, real, owner)}
+     * @throws IllegalArgumentException if any matched {@code @SubscribeEvent} method has invalid parameter count
+     *         or a non-{@code Event} parameter
      */
     @SuppressWarnings("unchecked")
     public static Method[] findSubscribeMethods(
@@ -65,8 +68,7 @@ public final class EventBusRuntimeHelper {
             Set<? extends Class<?>> supers,
             boolean isStatic,
             Class<?> subscribeClass,
-            Class<?> eventClass
-    ) {
+            Class<?> eventClass) {
         Class<? extends Annotation> annClass = (Class<? extends Annotation>) subscribeClass;
         Method[] publicMethods = scanTarget.getMethods();
         if (publicMethods.length == 0) {
@@ -161,7 +163,7 @@ public final class EventBusRuntimeHelper {
                 if (declaringClass == Object.class) {
                     break;
                 }
-                
+
                 if (!isStatic && declaringClass.isAssignableFrom(cls)) {
                     continue;
                 }
@@ -213,17 +215,14 @@ public final class EventBusRuntimeHelper {
 
     private static void validateSubscribeMethod(Method method, Class<?>[] parameterTypes, Class<?> eventClass) {
         if (parameterTypes.length != 1) {
-            throw new IllegalArgumentException(
-                    "Method " + method + " has @SubscribeEvent annotation, but requires " + parameterTypes.length
-                            + " arguments.  Event handler methods must require a single argument."
-            );
+            throw new IllegalArgumentException("Method " + method + " has @SubscribeEvent annotation, but requires "
+                    + parameterTypes.length + " arguments.  Event handler methods must require a single argument.");
         }
 
         Class<?> eventType = parameterTypes[0];
         if (!eventClass.isAssignableFrom(eventType)) {
-            throw new IllegalArgumentException(
-                    "Method " + method + " has @SubscribeEvent annotation, but takes a argument that is not an Event " + eventType
-            );
+            throw new IllegalArgumentException("Method " + method
+                    + " has @SubscribeEvent annotation, but takes a argument that is not an Event " + eventType);
         }
     }
 

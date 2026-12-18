@@ -2,8 +2,6 @@ package com.shiver.cleanroomturbo.patch.mixin;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
-
-import org.objectweb.asm.Label;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
@@ -45,7 +43,8 @@ public final class CleanroomUtilPatcher implements ClassPatcher, Opcodes {
         boolean patchedGet = false;
 
         for (MethodNode mn : cn.methods) {
-            if ("findCompatibilityResource".equals(mn.name) && ("(" + SOURCE_DESC + ")Ljava/net/URL;").equals(mn.desc)) {
+            if ("findCompatibilityResource".equals(mn.name)
+                    && ("(" + SOURCE_DESC + ")Ljava/net/URL;").equals(mn.desc)) {
                 patchedFind = patchFindCompatibilityResource(mn);
             } else if ("getCompatibilities".equals(mn.name) && ("(" + INFO_DESC + ")Ljava/util/Map;").equals(mn.desc)) {
                 patchedGet = patchGetCompatibilities(mn);
@@ -65,8 +64,8 @@ public final class CleanroomUtilPatcher implements ClassPatcher, Opcodes {
         InsnList prefix = new InsnList();
         LabelNode missLabel = new LabelNode();
         prefix.add(new VarInsnNode(ALOAD, 0));
-        prefix.add(new MethodInsnNode(INVOKESTATIC, CACHE_CLASS, "getCachedUrlLookup",
-                "(Ljava/lang/Object;)Ljava/lang/Object;", false));
+        prefix.add(new MethodInsnNode(
+                INVOKESTATIC, CACHE_CLASS, "getCachedUrlLookup", "(Ljava/lang/Object;)Ljava/lang/Object;", false));
         prefix.add(new InsnNode(DUP));
         prefix.add(new JumpInsnNode(IFNULL, missLabel));
         prefix.add(new InsnNode(DUP));
@@ -89,8 +88,8 @@ public final class CleanroomUtilPatcher implements ClassPatcher, Opcodes {
                 store.add(new InsnNode(DUP));
                 store.add(new VarInsnNode(ALOAD, 0));
                 store.add(new InsnNode(SWAP));
-                store.add(new MethodInsnNode(INVOKESTATIC, CACHE_CLASS, "putUrlLookup",
-                        "(Ljava/lang/Object;Ljava/net/URL;)V", false));
+                store.add(new MethodInsnNode(
+                        INVOKESTATIC, CACHE_CLASS, "putUrlLookup", "(Ljava/lang/Object;Ljava/net/URL;)V", false));
                 mn.instructions.insertBefore(insn, store);
             }
         }
@@ -99,25 +98,25 @@ public final class CleanroomUtilPatcher implements ClassPatcher, Opcodes {
     }
 
     private static boolean patchGetCompatibilities(MethodNode mn) {
-        // At entry: source = mixin.getConfig().getSource();
-        // Check CleanroomUtilCache.getCachedCompatBySource(source) first.
-        // Note: Only safe to cache by `source` if findCompatibilityResource(source) returned non-null,
-        // otherwise getCompatibilities depends on mixin.getClassName().
-        // Since findCompatibilityResource(source) is already cached cleanly, here we cache AFTER
-        // findCompatibilityResource(source) succeeds!
-        // Specifically: after slot 1 `metadataResource` is populated by `findCompatibilityResource(source)`,
-        // wait: simple & rock-solid is to cache ONLY if `source != null && cachedUrl != NULL_SENTINEL`!
         InsnList prefix = new InsnList();
         LabelNode miss = new LabelNode();
 
         prefix.add(new VarInsnNode(ALOAD, 0));
-        prefix.add(new MethodInsnNode(INVOKEINTERFACE, "org/spongepowered/asm/mixin/extensibility/IMixinInfo",
-                "getConfig", "()Lorg/spongepowered/asm/mixin/extensibility/IMixinConfig;", true));
-        prefix.add(new MethodInsnNode(INVOKEINTERFACE, "org/spongepowered/asm/mixin/extensibility/IMixinConfig",
-                "getSource", "()" + SOURCE_DESC, true));
+        prefix.add(new MethodInsnNode(
+                INVOKEINTERFACE,
+                "org/spongepowered/asm/mixin/extensibility/IMixinInfo",
+                "getConfig",
+                "()Lorg/spongepowered/asm/mixin/extensibility/IMixinConfig;",
+                true));
+        prefix.add(new MethodInsnNode(
+                INVOKEINTERFACE,
+                "org/spongepowered/asm/mixin/extensibility/IMixinConfig",
+                "getSource",
+                "()" + SOURCE_DESC,
+                true));
         prefix.add(new InsnNode(DUP));
-        prefix.add(new MethodInsnNode(INVOKESTATIC, CACHE_CLASS, "getCachedCompatBySource",
-                "(Ljava/lang/Object;)Ljava/util/Map;", false));
+        prefix.add(new MethodInsnNode(
+                INVOKESTATIC, CACHE_CLASS, "getCachedCompatBySource", "(Ljava/lang/Object;)Ljava/util/Map;", false));
         prefix.add(new InsnNode(DUP));
         LabelNode noCompat = new LabelNode();
         prefix.add(new JumpInsnNode(IFNULL, noCompat));
@@ -135,23 +134,35 @@ public final class CleanroomUtilPatcher implements ClassPatcher, Opcodes {
                 LabelNode skipStore = new LabelNode();
                 store.add(new InsnNode(DUP)); // retMap, retMap
                 store.add(new VarInsnNode(ALOAD, 0));
-                store.add(new MethodInsnNode(INVOKEINTERFACE, "org/spongepowered/asm/mixin/extensibility/IMixinInfo",
-                        "getConfig", "()Lorg/spongepowered/asm/mixin/extensibility/IMixinConfig;", true));
-                store.add(new MethodInsnNode(INVOKEINTERFACE, "org/spongepowered/asm/mixin/extensibility/IMixinConfig",
-                        "getSource", "()" + SOURCE_DESC, true));
+                store.add(new MethodInsnNode(
+                        INVOKEINTERFACE,
+                        "org/spongepowered/asm/mixin/extensibility/IMixinInfo",
+                        "getConfig",
+                        "()Lorg/spongepowered/asm/mixin/extensibility/IMixinConfig;",
+                        true));
+                store.add(new MethodInsnNode(
+                        INVOKEINTERFACE,
+                        "org/spongepowered/asm/mixin/extensibility/IMixinConfig",
+                        "getSource",
+                        "()" + SOURCE_DESC,
+                        true));
                 store.add(new InsnNode(DUP)); // retMap, retMap, source, source
-                store.add(new MethodInsnNode(INVOKESTATIC, CACHE_CLASS, "getCachedUrlLookup",
-                        "(Ljava/lang/Object;)Ljava/lang/Object;", false));
+                store.add(new MethodInsnNode(
+                        INVOKESTATIC,
+                        CACHE_CLASS,
+                        "getCachedUrlLookup",
+                        "(Ljava/lang/Object;)Ljava/lang/Object;",
+                        false));
                 store.add(new InsnNode(DUP));
                 LabelNode urlNotFound = new LabelNode();
                 store.add(new JumpInsnNode(IFNULL, urlNotFound));
-                store.add(new MethodInsnNode(INVOKESTATIC, CACHE_CLASS, "isNullSentinel",
-                        "(Ljava/lang/Object;)Z", false));
+                store.add(new MethodInsnNode(
+                        INVOKESTATIC, CACHE_CLASS, "isNullSentinel", "(Ljava/lang/Object;)Z", false));
                 store.add(new JumpInsnNode(IFNE, skipStore)); // sentinel -> skip source cache
                 // stack: [retMap, retMap, source]
                 store.add(new InsnNode(SWAP)); // [retMap, source, retMap]
-                store.add(new MethodInsnNode(INVOKESTATIC, CACHE_CLASS, "putCompatBySource",
-                        "(Ljava/lang/Object;Ljava/util/Map;)V", false));
+                store.add(new MethodInsnNode(
+                        INVOKESTATIC, CACHE_CLASS, "putCompatBySource", "(Ljava/lang/Object;Ljava/util/Map;)V", false));
                 LabelNode doneStore = new LabelNode();
                 store.add(new JumpInsnNode(GOTO, doneStore));
 

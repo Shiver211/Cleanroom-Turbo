@@ -3,7 +3,7 @@ package com.shiver.cleanroomturbo.patch.classloader;
 import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.patch.ClassPatcher;
 import com.shiver.cleanroomturbo.patch.transform.DeobfuscationPatcher;
-
+import java.util.List;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
@@ -14,13 +14,11 @@ import org.objectweb.asm.tree.InsnList;
 import org.objectweb.asm.tree.InsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
+import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TryCatchBlockNode;
-import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
-
-import java.util.ListIterator;
 
 /**
  * Patches {@code top.outlands.foundation.boot.ActualClassLoader} to:
@@ -28,7 +26,9 @@ import java.util.ListIterator;
  *   <li>Exclude Cleanroom-Turbo's runtime package from classloading/transformation</li>
  *   <li>Use a thread-safe set for {@code invalidClasses}</li>
  *   <li>Register classpath URLs with {@code ArchiveResourceIndex}</li>
- *   <li>Override {@code findResources} and accelerate {@code getClassBytes}/{@code testGetClassBytes} (leaving {@code findResource} on {@code URLClassLoader} so StellarCore's {@code ClasspathAssetIndex} recognizes standard lookup)</li>
+ *   <li>Override {@code findResources} and accelerate {@code getClassBytes}/{@code testGetClassBytes}
+ *       (leaving {@code findResource} on {@code URLClassLoader} so StellarCore's
+ *       {@code ClasspathAssetIndex} recognizes standard lookup)</li>
  *   <li>Bypass pointless parent {@code ClassNotFoundException} delegation in {@code loadClass}</li>
  *   <li>Consolidate duplicate lookups and manifest cloning in {@code findClass}</li>
  * </ul>
@@ -63,7 +63,7 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         boolean hasFindResources = false;
 
         boolean addPkgHelper = false;
-        for (MethodNode mn : java.util.List.copyOf(cn.methods)) {
+        for (MethodNode mn : List.copyOf(cn.methods)) {
             if ("<init>".equals(mn.name) && "([Ljava/net/URL;Ljava/lang/ClassLoader;)V".equals(mn.desc)) {
                 hasInit = patchConstructor(mn);
                 modified |= hasInit;
@@ -86,7 +86,8 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
                     && "(Ljava/lang/String;Ljava/lang/String;[B)[B".equals(mn.desc)) {
                 hasRunTransformers = DeobfuscationPatcher.scopeRawTransform(mn);
                 modified |= hasRunTransformers;
-            } else if ("findResources".equals(mn.name) && "(Ljava/lang/String;)Ljava/util/Enumeration;".equals(mn.desc)) {
+            } else if ("findResources".equals(mn.name)
+                    && "(Ljava/lang/String;)Ljava/util/Enumeration;".equals(mn.desc)) {
                 hasFindResources = true;
             }
         }
@@ -133,17 +134,21 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         InsnList add = new InsnList();
         // Make invalidClasses thread-safe across ForkJoinPool discovery/loading threads
         add.add(new VarInsnNode(ALOAD, 0));
-        add.add(new MethodInsnNode(INVOKESTATIC, "java/util/concurrent/ConcurrentHashMap",
-                "newKeySet", "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;", false));
+        add.add(new MethodInsnNode(
+                INVOKESTATIC,
+                "java/util/concurrent/ConcurrentHashMap",
+                "newKeySet",
+                "()Ljava/util/concurrent/ConcurrentHashMap$KeySetView;",
+                false));
         add.add(new FieldInsnNode(PUTFIELD, TARGET, "invalidClasses", "Ljava/util/Set;"));
 
         // Exclude turbo runtime classes from ActualClassLoader and transformers
         add.add(new VarInsnNode(ALOAD, 0));
-        add.add(new org.objectweb.asm.tree.LdcInsnNode("com.shiver.cleanroomturbo."));
+        add.add(new LdcInsnNode("com.shiver.cleanroomturbo."));
         add.add(new MethodInsnNode(INVOKEVIRTUAL, TARGET, "addClassLoaderExclusion", "(Ljava/lang/String;)V", false));
 
         add.add(new VarInsnNode(ALOAD, 0));
-        add.add(new org.objectweb.asm.tree.LdcInsnNode("com.shiver.cleanroomturbo."));
+        add.add(new LdcInsnNode("com.shiver.cleanroomturbo."));
         add.add(new MethodInsnNode(INVOKEVIRTUAL, TARGET, "addTransformerExclusion", "(Ljava/lang/String;)V", false));
 
         // Register initial classpath URLs
@@ -151,8 +156,12 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         add.add(new VarInsnNode(ALOAD, 1));
         add.add(new VarInsnNode(ALOAD, 0));
         add.add(new FieldInsnNode(GETFIELD, TARGET, "resourceCache", "Ljava/util/Map;"));
-        add.add(new MethodInsnNode(INVOKESTATIC, INDEX_CLASS,
-                "registerInitialUrls", "(Ljava/lang/ClassLoader;[Ljava/net/URL;Ljava/util/Map;)V", false));
+        add.add(new MethodInsnNode(
+                INVOKESTATIC,
+                INDEX_CLASS,
+                "registerInitialUrls",
+                "(Ljava/lang/ClassLoader;[Ljava/net/URL;Ljava/util/Map;)V",
+                false));
 
         mn.instructions.insertBefore(targetReturn, add);
         return true;
@@ -161,9 +170,7 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
     private static boolean patchAddUrl(MethodNode mn) {
         // Insert ArchiveResourceIndex.onAddUrl(this, url) right after sources.add(url);
         for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
-            if (insn instanceof MethodInsnNode min
-                    && "java/util/List".equals(min.owner)
-                    && "add".equals(min.name)) {
+            if (insn instanceof MethodInsnNode min && "java/util/List".equals(min.owner) && "add".equals(min.name)) {
                 AbstractInsnNode after = insn.getNext();
                 if (after != null && after.getOpcode() == POP) {
                     after = after.getNext();
@@ -171,8 +178,8 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
                 InsnList add = new InsnList();
                 add.add(new VarInsnNode(ALOAD, 0));
                 add.add(new VarInsnNode(ALOAD, 1));
-                add.add(new MethodInsnNode(INVOKESTATIC, INDEX_CLASS,
-                        "onAddUrl", "(Ljava/lang/ClassLoader;Ljava/net/URL;)V", false));
+                add.add(new MethodInsnNode(
+                        INVOKESTATIC, INDEX_CLASS, "onAddUrl", "(Ljava/lang/ClassLoader;Ljava/net/URL;)V", false));
                 mn.instructions.insertBefore(after, add);
                 return true;
             }
@@ -195,9 +202,12 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         } else {
             prefix.add(new InsnNode(ACONST_NULL));
         }
-        prefix.add(new MethodInsnNode(INVOKESTATIC, INDEX_CLASS,
+        prefix.add(new MethodInsnNode(
+                INVOKESTATIC,
+                INDEX_CLASS,
                 "getClassBytesFromIndex",
-                "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/util/Map;Ljava/util/Set;)[B", false));
+                "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/util/Map;Ljava/util/Set;)[B",
+                false));
         prefix.add(new InsnNode(DUP));
         LabelNode notFound = new LabelNode();
         prefix.add(new JumpInsnNode(IFNULL, notFound));
@@ -217,8 +227,8 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
             prefix.add(new InsnNode(ARETURN));
         } else {
             prefix.add(new VarInsnNode(ALOAD, 0));
-            prefix.add(new MethodInsnNode(INVOKESTATIC, INDEX_CLASS,
-                    "forLoader", "(Ljava/lang/ClassLoader;)L" + INDEX_CLASS + ";", false));
+            prefix.add(new MethodInsnNode(
+                    INVOKESTATIC, INDEX_CLASS, "forLoader", "(Ljava/lang/ClassLoader;)L" + INDEX_CLASS + ";", false));
             prefix.add(new InsnNode(DUP));
             LabelNode hasIdx = new LabelNode();
             prefix.add(new JumpInsnNode(IFNONNULL, hasIdx));
@@ -267,14 +277,19 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         mv.visitLabel(notLoaded);
         mv.visitFieldInsn(GETSTATIC, TARGET, "classLoaderInclusions", "Ltop/outlands/foundation/trie/PrefixTrie;");
         mv.visitVarInsn(ALOAD, 1);
-        mv.visitMethodInsn(INVOKEVIRTUAL, "top/outlands/foundation/trie/PrefixTrie",
-                "getFirstKeyValueNode", "(Ljava/lang/String;)Ltop/outlands/foundation/trie/TrieNode;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "top/outlands/foundation/trie/PrefixTrie",
+                "getFirstKeyValueNode",
+                "(Ljava/lang/String;)Ltop/outlands/foundation/trie/TrieNode;",
+                false);
         mv.visitVarInsn(ASTORE, 4);
         mv.visitVarInsn(ALOAD, 4);
         Label notIncluded = new Label();
         mv.visitJumpInsn(IFNULL, notIncluded);
         mv.visitVarInsn(ALOAD, 4);
-        mv.visitMethodInsn(INVOKEVIRTUAL, "top/outlands/foundation/trie/TrieNode", "getValue", "()Ljava/lang/Object;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL, "top/outlands/foundation/trie/TrieNode", "getValue", "()Ljava/lang/Object;", false);
         mv.visitTypeInsn(CHECKCAST, "java/lang/Boolean");
         mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false);
         mv.visitJumpInsn(IFEQ, notIncluded);
@@ -299,14 +314,19 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         mv.visitLabel(notIncluded);
         mv.visitFieldInsn(GETSTATIC, TARGET, "classLoaderExceptions", "Ltop/outlands/foundation/trie/PrefixTrie;");
         mv.visitVarInsn(ALOAD, 1);
-        mv.visitMethodInsn(INVOKEVIRTUAL, "top/outlands/foundation/trie/PrefixTrie",
-                "getFirstKeyValueNode", "(Ljava/lang/String;)Ltop/outlands/foundation/trie/TrieNode;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                "top/outlands/foundation/trie/PrefixTrie",
+                "getFirstKeyValueNode",
+                "(Ljava/lang/String;)Ltop/outlands/foundation/trie/TrieNode;",
+                false);
         mv.visitVarInsn(ASTORE, 5);
         mv.visitVarInsn(ALOAD, 5);
         Label checkBypass = new Label();
         mv.visitJumpInsn(IFNULL, checkBypass);
         mv.visitVarInsn(ALOAD, 5);
-        mv.visitMethodInsn(INVOKEVIRTUAL, "top/outlands/foundation/trie/TrieNode", "getValue", "()Ljava/lang/Object;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL, "top/outlands/foundation/trie/TrieNode", "getValue", "()Ljava/lang/Object;", false);
         mv.visitTypeInsn(CHECKCAST, "java/lang/Boolean");
         mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/Boolean", "booleanValue", "()Z", false);
         Label delegateParent = new Label();
@@ -315,15 +335,16 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         mv.visitLabel(checkBypass);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitVarInsn(ALOAD, 1);
-        mv.visitMethodInsn(INVOKESTATIC, INDEX_CLASS, "shouldBypassParent",
-                "(Ljava/lang/ClassLoader;Ljava/lang/String;)Z", false);
+        mv.visitMethodInsn(
+                INVOKESTATIC, INDEX_CLASS, "shouldBypassParent", "(Ljava/lang/ClassLoader;Ljava/lang/String;)Z", false);
         mv.visitJumpInsn(IFNE, findDirect);
 
         mv.visitLabel(delegateParent);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitVarInsn(ALOAD, 1);
         mv.visitVarInsn(ILOAD, 2);
-        mv.visitMethodInsn(INVOKESPECIAL, "java/net/URLClassLoader", "loadClass", "(Ljava/lang/String;Z)Ljava/lang/Class;", false);
+        mv.visitMethodInsn(
+                INVOKESPECIAL, "java/net/URLClassLoader", "loadClass", "(Ljava/lang/String;Z)Ljava/lang/Class;", false);
         mv.visitInsn(ARETURN);
 
         mv.visitMaxs(3, 6);
@@ -363,8 +384,8 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         return false;
     }
 
-    private static boolean patchFindClassSegment(ClassNode cn, MethodNode mn,
-                                                 MethodInsnNode findCodeSourceCall, FieldInsnNode transformerExceptionsGet) {
+    private static boolean patchFindClassSegment(
+            ClassNode cn, MethodNode mn, MethodInsnNode findCodeSourceCall, FieldInsnNode transformerExceptionsGet) {
         // Locate ASTORE 9 (urlConnection) right after findCodeSourceConnectionFor
         AbstractInsnNode afterFindCodeSource = findCodeSourceCall.getNext();
         if (!(afterFindCodeSource instanceof VarInsnNode v9) || v9.getOpcode() != ASTORE || v9.var != 9) {
@@ -385,7 +406,8 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         LabelNode afterPackageLabel = new LabelNode();
 
         InsnList fastPath = new InsnList();
-        // ResolvedClassBytes res = ArchiveResourceIndex.resolveForFindClass(this, fileName, untransformedName, lastDot > -1 && !untransformedName.startsWith("net.minecraft."), resourceCache);
+        // ResolvedClassBytes res = ArchiveResourceIndex.resolveForFindClass(this, fileName, untransformedName, lastDot
+        // > -1 && !untransformedName.startsWith("net.minecraft."), resourceCache);
         fastPath.add(new VarInsnNode(ALOAD, 0));
         fastPath.add(new VarInsnNode(ALOAD, 8)); // fileName
         fastPath.add(new VarInsnNode(ALOAD, 5)); // untransformedName
@@ -394,8 +416,9 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         LabelNode afterNeedMeta = new LabelNode();
         fastPath.add(new JumpInsnNode(IFLE, needMetaFalse));
         fastPath.add(new VarInsnNode(ALOAD, 5));
-        fastPath.add(new org.objectweb.asm.tree.LdcInsnNode("net.minecraft."));
-        fastPath.add(new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "startsWith", "(Ljava/lang/String;)Z", false));
+        fastPath.add(new LdcInsnNode("net.minecraft."));
+        fastPath.add(
+                new MethodInsnNode(INVOKEVIRTUAL, "java/lang/String", "startsWith", "(Ljava/lang/String;)Z", false));
         fastPath.add(new JumpInsnNode(IFNE, needMetaFalse));
         fastPath.add(new InsnNode(ICONST_1));
         fastPath.add(new JumpInsnNode(GOTO, afterNeedMeta));
@@ -404,8 +427,12 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         fastPath.add(afterNeedMeta);
         fastPath.add(new VarInsnNode(ALOAD, 0));
         fastPath.add(new FieldInsnNode(GETFIELD, TARGET, "resourceCache", "Ljava/util/Map;"));
-        fastPath.add(new MethodInsnNode(INVOKESTATIC, INDEX_CLASS, "resolveForFindClass",
-                "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/String;ZLjava/util/Map;)L" + RESOLVED_CLASS + ";", false));
+        fastPath.add(new MethodInsnNode(
+                INVOKESTATIC,
+                INDEX_CLASS,
+                "resolveForFindClass",
+                "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/String;ZLjava/util/Map;)L" + RESOLVED_CLASS + ";",
+                false));
         fastPath.add(new InsnNode(DUP));
         LabelNode resMiss = new LabelNode();
         fastPath.add(new JumpInsnNode(IFNULL, resMiss));
@@ -415,12 +442,16 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         fastPath.add(new VarInsnNode(ASTORE, 10)); // signers = res.signers; stack: [res]
 
         fastPath.add(new VarInsnNode(ALOAD, 0)); // stack: [res, this]
-        fastPath.add(new InsnNode(SWAP));        // stack: [this, res]
+        fastPath.add(new InsnNode(SWAP)); // stack: [this, res]
         fastPath.add(new VarInsnNode(ILOAD, 6)); // lastDot
         fastPath.add(new VarInsnNode(ALOAD, 5)); // untransformedName
         fastPath.add(new VarInsnNode(ALOAD, 7)); // packageName
-        fastPath.add(new MethodInsnNode(INVOKESPECIAL, TARGET, "ct$applyResolvedMetadata",
-                "(L" + RESOLVED_CLASS + ";ILjava/lang/String;Ljava/lang/String;)Ljava/net/URLConnection;", false));
+        fastPath.add(new MethodInsnNode(
+                INVOKESPECIAL,
+                TARGET,
+                "ct$applyResolvedMetadata",
+                "(L" + RESOLVED_CLASS + ";ILjava/lang/String;Ljava/lang/String;)Ljava/net/URLConnection;",
+                false));
         fastPath.add(new VarInsnNode(ASTORE, 9)); // urlConnection
         fastPath.add(new JumpInsnNode(GOTO, afterPackageLabel));
 
@@ -428,7 +459,8 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         fastPath.add(new InsnNode(POP));
         // If no fallback URLs exist, skip findCodeSourceConnectionFor completely
         fastPath.add(new VarInsnNode(ALOAD, 0));
-        fastPath.add(new MethodInsnNode(INVOKESTATIC, INDEX_CLASS, "forLoader", "(Ljava/lang/ClassLoader;)L" + INDEX_CLASS + ";", false));
+        fastPath.add(new MethodInsnNode(
+                INVOKESTATIC, INDEX_CLASS, "forLoader", "(Ljava/lang/ClassLoader;)L" + INDEX_CLASS + ";", false));
         fastPath.add(new InsnNode(DUP));
         LabelNode hasIndexForFallback = new LabelNode();
         fastPath.add(new JumpInsnNode(IFNONNULL, hasIndexForFallback));
@@ -464,8 +496,12 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
                     logHook.add(new VarInsnNode(ALOAD, 0));
                     logHook.add(new VarInsnNode(ALOAD, 1));
                     logHook.add(new VarInsnNode(ALOAD, vStore.var));
-                    logHook.add(new MethodInsnNode(INVOKESTATIC, INDEX_CLASS, "onFindClassThrowable",
-                            "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/Throwable;)V", false));
+                    logHook.add(new MethodInsnNode(
+                            INVOKESTATIC,
+                            INDEX_CLASS,
+                            "onFindClassThrowable",
+                            "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/Throwable;)V",
+                            false));
                     mn.instructions.insert(vStore, logHook);
                     return;
                 }
@@ -479,9 +515,12 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
                 return;
             }
         }
-        MethodVisitor mv = cn.visitMethod(ACC_PRIVATE, "ct$loadLocalLocked",
-                "(Ljava/lang/String;)Ljava/lang/Class;", "(Ljava/lang/String;)Ljava/lang/Class<*>;",
-                new String[]{"java/lang/ClassNotFoundException"});
+        MethodVisitor mv = cn.visitMethod(
+                ACC_PRIVATE,
+                "ct$loadLocalLocked",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                "(Ljava/lang/String;)Ljava/lang/Class<*>;",
+                new String[] {"java/lang/ClassNotFoundException"});
         mv.visitCode();
         Label tryStart = new Label();
         Label tryEnd = new Label();
@@ -493,7 +532,8 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
 
         mv.visitVarInsn(ALOAD, 0);
         mv.visitVarInsn(ALOAD, 1);
-        mv.visitMethodInsn(INVOKEVIRTUAL, TARGET, "getClassLoadingLock", "(Ljava/lang/String;)Ljava/lang/Object;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL, TARGET, "getClassLoadingLock", "(Ljava/lang/String;)Ljava/lang/Object;", false);
         mv.visitInsn(DUP);
         mv.visitVarInsn(ASTORE, 2);
         mv.visitInsn(MONITORENTER);
@@ -536,8 +576,12 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
                 return;
             }
         }
-        MethodVisitor mv = cn.visitMethod(ACC_PRIVATE, "ct$applyResolvedMetadata",
-                "(L" + RESOLVED_CLASS + ";ILjava/lang/String;Ljava/lang/String;)Ljava/net/URLConnection;", null, null);
+        MethodVisitor mv = cn.visitMethod(
+                ACC_PRIVATE,
+                "ct$applyResolvedMetadata",
+                "(L" + RESOLVED_CLASS + ";ILjava/lang/String;Ljava/lang/String;)Ljava/net/URLConnection;",
+                null,
+                null);
         mv.visitCode();
 
         // if (lastDot > -1 && !untransformedName.startsWith("net.minecraft.") && res.manifest != null)
@@ -558,7 +602,8 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         // Package pkg = getDefinedPackage(packageName);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitVarInsn(ALOAD, 4);
-        mv.visitMethodInsn(INVOKEVIRTUAL, TARGET, "getDefinedPackage", "(Ljava/lang/String;)Ljava/lang/Package;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL, TARGET, "getDefinedPackage", "(Ljava/lang/String;)Ljava/lang/Package;", false);
         mv.visitVarInsn(ASTORE, 6);
         mv.visitVarInsn(ALOAD, 6);
         Label pkgExists = new Label();
@@ -575,8 +620,12 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         mv.visitVarInsn(ALOAD, 5);
         mv.visitVarInsn(ALOAD, 1);
         mv.visitFieldInsn(GETFIELD, RESOLVED_CLASS, "jarFileUrl", "Ljava/net/URL;");
-        mv.visitMethodInsn(INVOKEVIRTUAL, TARGET, "definePackage",
-                "(Ljava/lang/String;Ljava/util/jar/Manifest;Ljava/net/URL;)Ljava/lang/Package;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL,
+                TARGET,
+                "definePackage",
+                "(Ljava/lang/String;Ljava/util/jar/Manifest;Ljava/net/URL;)Ljava/lang/Package;",
+                false);
         mv.visitInsn(POP);
         mv.visitLabel(pkgTryEnd);
         mv.visitJumpInsn(GOTO, afterPkg);
@@ -585,7 +634,8 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         mv.visitVarInsn(ASTORE, 7);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitVarInsn(ALOAD, 4);
-        mv.visitMethodInsn(INVOKEVIRTUAL, TARGET, "getDefinedPackage", "(Ljava/lang/String;)Ljava/lang/Package;", false);
+        mv.visitMethodInsn(
+                INVOKEVIRTUAL, TARGET, "getDefinedPackage", "(Ljava/lang/String;)Ljava/lang/Package;", false);
         mv.visitJumpInsn(IFNONNULL, afterPkg);
         mv.visitVarInsn(ALOAD, 7);
         mv.visitInsn(ATHROW);
@@ -610,13 +660,18 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         mv.visitFieldInsn(GETFIELD, RESOLVED_CLASS, "jarFileUrl", "Ljava/net/URL;");
         mv.visitMethodInsn(INVOKEVIRTUAL, "java/lang/Package", "isSealed", "(Ljava/net/URL;)Z", false);
         mv.visitJumpInsn(IFNE, checkJarSeal);
-        mv.visitFieldInsn(GETSTATIC, "top/outlands/foundation/boot/Foundation", "LOGGER", "Lorg/apache/logging/log4j/Logger;");
+        mv.visitFieldInsn(
+                GETSTATIC, "top/outlands/foundation/boot/Foundation", "LOGGER", "Lorg/apache/logging/log4j/Logger;");
         mv.visitLdcInsn("The jar file {} is trying to seal already secured path {}");
         mv.visitVarInsn(ALOAD, 1);
         mv.visitFieldInsn(GETFIELD, RESOLVED_CLASS, "jarName", "Ljava/lang/String;");
         mv.visitVarInsn(ALOAD, 4);
-        mv.visitMethodInsn(INVOKEINTERFACE, "org/apache/logging/log4j/Logger", "warn",
-                "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V", true);
+        mv.visitMethodInsn(
+                INVOKEINTERFACE,
+                "org/apache/logging/log4j/Logger",
+                "warn",
+                "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V",
+                true);
         mv.visitJumpInsn(GOTO, afterPkg);
 
         mv.visitLabel(checkJarSeal);
@@ -628,18 +683,27 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         mv.visitVarInsn(ALOAD, 5);
         mv.visitMethodInsn(INVOKEVIRTUAL, TARGET, "isSealed", "(Ljava/lang/String;Ljava/util/jar/Manifest;)Z", false);
         mv.visitJumpInsn(IFEQ, afterPkg);
-        mv.visitFieldInsn(GETSTATIC, "top/outlands/foundation/boot/Foundation", "LOGGER", "Lorg/apache/logging/log4j/Logger;");
+        mv.visitFieldInsn(
+                GETSTATIC, "top/outlands/foundation/boot/Foundation", "LOGGER", "Lorg/apache/logging/log4j/Logger;");
         mv.visitLdcInsn("The jar file {} has a security seal for path {}, but that path is defined and not secure");
         mv.visitVarInsn(ALOAD, 1);
         mv.visitFieldInsn(GETFIELD, RESOLVED_CLASS, "jarName", "Ljava/lang/String;");
         mv.visitVarInsn(ALOAD, 4);
-        mv.visitMethodInsn(INVOKEINTERFACE, "org/apache/logging/log4j/Logger", "warn",
-                "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V", true);
+        mv.visitMethodInsn(
+                INVOKEINTERFACE,
+                "org/apache/logging/log4j/Logger",
+                "warn",
+                "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V",
+                true);
 
         mv.visitLabel(afterPkg);
         mv.visitVarInsn(ALOAD, 1);
-        mv.visitMethodInsn(INVOKESTATIC, INDEX_CLASS, "wrapUrlConnection",
-                "(L" + RESOLVED_CLASS + ";)Ljava/net/URLConnection;", false);
+        mv.visitMethodInsn(
+                INVOKESTATIC,
+                INDEX_CLASS,
+                "wrapUrlConnection",
+                "(L" + RESOLVED_CLASS + ";)Ljava/net/URLConnection;",
+                false);
         mv.visitInsn(ARETURN);
 
         mv.visitMaxs(4, 8);
@@ -647,14 +711,16 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
     }
 
     private static void addFindResources(ClassNode cn) {
-        MethodVisitor mv = cn.visitMethod(ACC_PUBLIC, "findResources",
+        MethodVisitor mv = cn.visitMethod(
+                ACC_PUBLIC,
+                "findResources",
                 "(Ljava/lang/String;)Ljava/util/Enumeration;",
                 "(Ljava/lang/String;)Ljava/util/Enumeration<Ljava/net/URL;>;",
-                new String[]{"java/io/IOException"});
+                new String[] {"java/io/IOException"});
         mv.visitCode();
         mv.visitVarInsn(ALOAD, 0);
-        mv.visitMethodInsn(INVOKESTATIC, INDEX_CLASS, "forLoader",
-                "(Ljava/lang/ClassLoader;)L" + INDEX_CLASS + ";", false);
+        mv.visitMethodInsn(
+                INVOKESTATIC, INDEX_CLASS, "forLoader", "(Ljava/lang/ClassLoader;)L" + INDEX_CLASS + ";", false);
         mv.visitInsn(DUP);
         Label noIndex = new Label();
         mv.visitJumpInsn(IFNULL, noIndex);
@@ -664,10 +730,18 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
 
         mv.visitVarInsn(ALOAD, 0);
         mv.visitVarInsn(ALOAD, 1);
-        mv.visitMethodInsn(INVOKESTATIC, INDEX_CLASS, "findResourcesList",
-                "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/util/List;", false);
-        mv.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "enumeration",
-                "(Ljava/util/Collection;)Ljava/util/Enumeration;", false);
+        mv.visitMethodInsn(
+                INVOKESTATIC,
+                INDEX_CLASS,
+                "findResourcesList",
+                "(Ljava/lang/ClassLoader;Ljava/lang/String;)Ljava/util/List;",
+                false);
+        mv.visitMethodInsn(
+                INVOKESTATIC,
+                "java/util/Collections",
+                "enumeration",
+                "(Ljava/util/Collection;)Ljava/util/Enumeration;",
+                false);
         mv.visitInsn(ARETURN);
 
         mv.visitLabel(noIndex);
@@ -675,8 +749,12 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         mv.visitLabel(fallback);
         mv.visitVarInsn(ALOAD, 0);
         mv.visitVarInsn(ALOAD, 1);
-        mv.visitMethodInsn(INVOKESPECIAL, "java/net/URLClassLoader", "findResources",
-                "(Ljava/lang/String;)Ljava/util/Enumeration;", false);
+        mv.visitMethodInsn(
+                INVOKESPECIAL,
+                "java/net/URLClassLoader",
+                "findResources",
+                "(Ljava/lang/String;)Ljava/util/Enumeration;",
+                false);
         mv.visitInsn(ARETURN);
         mv.visitMaxs(2, 2);
         mv.visitEnd();

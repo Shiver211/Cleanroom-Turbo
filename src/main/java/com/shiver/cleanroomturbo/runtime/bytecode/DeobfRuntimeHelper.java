@@ -1,7 +1,6 @@
 package com.shiver.cleanroomturbo.runtime.bytecode;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
-
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -11,6 +10,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
@@ -34,10 +34,17 @@ public final class DeobfRuntimeHelper {
     private static volatile MethodHandle mergeSuperMapsHandle;
 
     private static final ConcurrentHashMap<String, Boolean> HAS_MAPPING_CACHE = new ConcurrentHashMap<>(4096);
-    private static final ConcurrentHashMap<String, ConcurrentHashMap<String, String>> STATIC_FIELD_DESC_CACHE = new ConcurrentHashMap<>(128);
-    private static final ConcurrentHashMap<String, ClassFileScanner.SuperHeader> SUPER_HEADER_CACHE = new ConcurrentHashMap<>(8192);
+    private static final ConcurrentHashMap<String, ConcurrentHashMap<String, String>> STATIC_FIELD_DESC_CACHE =
+            new ConcurrentHashMap<>(128);
+    private static final ConcurrentHashMap<String, ClassFileScanner.SuperHeader> SUPER_HEADER_CACHE =
+            new ConcurrentHashMap<>(8192);
     private static final ThreadLocal<byte[]> CURRENT_RAW_INPUT = new ThreadLocal<>();
     private static final ThreadLocal<DeobfTrace> ACTIVE_DEOBF_TRACE = new ThreadLocal<>();
+    private static final AtomicInteger SETUP_EPOCH = new AtomicInteger();
+
+    public static int setupEpoch() {
+        return SETUP_EPOCH.get();
+    }
 
     public static final class DeobfTrace {
         public boolean merged;
@@ -54,8 +61,11 @@ public final class DeobfRuntimeHelper {
 
     public static DeobfTrace endDeobfTrace(DeobfTrace prev) {
         DeobfTrace current = ACTIVE_DEOBF_TRACE.get();
-        if (prev == null) ACTIVE_DEOBF_TRACE.remove();
-        else ACTIVE_DEOBF_TRACE.set(prev);
+        if (prev == null) {
+            ACTIVE_DEOBF_TRACE.remove();
+        } else {
+            ACTIVE_DEOBF_TRACE.set(prev);
+        }
         return current;
     }
 
@@ -63,14 +73,21 @@ public final class DeobfRuntimeHelper {
         return initialized && mergeSuperMapsHandle != null;
     }
 
-    public static void replayCachedDeobf(boolean merged, String internalName, String superName, String[] interfaces) throws Throwable {
-        if (internalName == null || internalName.isEmpty()) return;
+    public static void replayCachedDeobf(boolean merged, String internalName, String superName, String[] interfaces)
+            throws Throwable {
+        if (internalName == null || internalName.isEmpty()) {
+            return;
+        }
         if (superName != null) {
             recordSuperHeader(internalName, new ClassFileScanner.SuperHeader(superName, interfaces));
         }
-        if (!merged) return;
+        if (!merged) {
+            return;
+        }
         Map<String, Map<String, String>> mm = methodNameMaps;
-        if (mm != null && mm.containsKey(internalName)) return;
+        if (mm != null && mm.containsKey(internalName)) {
+            return;
+        }
         MethodHandle merge = mergeSuperMapsHandle;
         if (merge != null && superName != null) {
             String[] ifaces = interfaces != null ? interfaces : new String[0];
@@ -97,8 +114,7 @@ public final class DeobfRuntimeHelper {
         }
     }
 
-    private DeobfRuntimeHelper() {
-    }
+    private DeobfRuntimeHelper() {}
 
     @SuppressWarnings("unchecked")
     public static void onSetup(
@@ -107,9 +123,9 @@ public final class DeobfRuntimeHelper {
             Map<?, ?> rawMethods,
             Map<?, ?> rawFields,
             Map<String, Map<String, String>> mergedMethods,
-            Map<String, Map<String, String>> mergedFields
-    ) {
+            Map<String, Map<String, String>> mergedFields) {
         initialized = false;
+        SETUP_EPOCH.incrementAndGet();
         HAS_MAPPING_CACHE.clear();
         STATIC_FIELD_DESC_CACHE.clear();
         SUPER_HEADER_CACHE.clear();
@@ -157,7 +173,8 @@ public final class DeobfRuntimeHelper {
             try {
                 Method m = remapper.getClass().getDeclaredMethod("findAndMergeSuperMaps", String.class);
                 m.setAccessible(true);
-                MethodHandle bound = MethodHandles.lookup().unreflect(m)
+                MethodHandle bound = MethodHandles.lookup()
+                        .unreflect(m)
                         .bindTo(remapper)
                         .asType(MethodType.methodType(void.class, String.class));
                 findAndMergeConsumer = name -> {
@@ -183,9 +200,11 @@ public final class DeobfRuntimeHelper {
         }
         if (remapper != null) {
             try {
-                Method mergeMethod = remapper.getClass().getDeclaredMethod("mergeSuperMaps", String.class, String.class, String[].class);
+                Method mergeMethod = remapper.getClass()
+                        .getDeclaredMethod("mergeSuperMaps", String.class, String.class, String[].class);
                 mergeMethod.setAccessible(true);
-                mergeSuperMapsHandle = MethodHandles.lookup().unreflect(mergeMethod)
+                mergeSuperMapsHandle = MethodHandles.lookup()
+                        .unreflect(mergeMethod)
                         .bindTo(remapper)
                         .asType(MethodType.methodType(void.class, String.class, String.class, String[].class));
             } catch (Throwable ignored) {
@@ -306,12 +325,17 @@ public final class DeobfRuntimeHelper {
         if (upstreamRewritten(bytes)) {
             return false;
         }
-        if (className != null && (isBootOrJdkInternalName(className)
-                || className.startsWith("java.") || className.startsWith("javax.")
-                || className.startsWith("jdk.") || className.startsWith("sun.")
-                || className.startsWith("com.sun.") || className.startsWith("org.w3c.")
-                || className.startsWith("org.xml.") || className.startsWith("org.ietf.")
-                || className.startsWith("org.omg."))) {
+        if (className != null
+                && (isBootOrJdkInternalName(className)
+                        || className.startsWith("java.")
+                        || className.startsWith("javax.")
+                        || className.startsWith("jdk.")
+                        || className.startsWith("sun.")
+                        || className.startsWith("com.sun.")
+                        || className.startsWith("org.w3c.")
+                        || className.startsWith("org.xml.")
+                        || className.startsWith("org.ietf.")
+                        || className.startsWith("org.omg."))) {
             return true;
         }
         ClassFileScanner.StaticFieldDescriptorMatcher matcher =
@@ -383,7 +407,8 @@ public final class DeobfRuntimeHelper {
             new ClassFileScanner.MemberOwnerMappingCheck() {
                 @Override
                 public boolean ownerHasMappings(String ownerInternalName) {
-                    if (ownerInternalName == null || ownerInternalName.isEmpty()
+                    if (ownerInternalName == null
+                            || ownerInternalName.isEmpty()
                             || ownerInternalName.charAt(0) == '[') {
                         // Array types inherit only from java/lang/Object and never carry mapped MC members
                         return false;
@@ -406,8 +431,7 @@ public final class DeobfRuntimeHelper {
                     }
                     Map<?, ?> rawM = rawMethodMaps;
                     Map<?, ?> rawF = rawFieldMaps;
-                    if ((rawM != null && rawM.containsKey(thisName))
-                            || (rawF != null && rawF.containsKey(thisName))) {
+                    if ((rawM != null && rawM.containsKey(thisName)) || (rawF != null && rawF.containsKey(thisName))) {
                         HAS_MAPPING_CACHE.put(thisName, Boolean.TRUE);
                         return true;
                     }

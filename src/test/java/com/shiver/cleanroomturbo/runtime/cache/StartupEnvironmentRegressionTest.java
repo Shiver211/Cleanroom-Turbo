@@ -1,19 +1,33 @@
 package com.shiver.cleanroomturbo.runtime.cache;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+
+import java.io.DataInputStream;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import java.nio.file.*;
-import java.util.concurrent.TimeUnit;
-import static org.junit.jupiter.api.Assertions.*;
 
 class StartupEnvironmentRegressionTest {
-    @Test void generatedConfigChangesReuseBothCachesAcrossLaunches(@TempDir Path dir) throws Exception {
+    @Test
+    void generatedConfigChangesReuseBothCachesAcrossLaunches(@TempDir Path dir) throws Exception {
         Path config = Files.createDirectories(dir.resolve("config"));
         Path splash = config.resolve("splash.properties");
         Path entities = config.resolve("xaerominimap_entities.json");
         Path amulet = Files.createDirectories(config.resolve("astralsorcery")).resolve("amulet_enchantments.cfg");
         Path ui = config.resolve("neofontrender-ui-enhancements.toml");
-        String cfg = "# Configuration file\ndata {\n    # [default: a,b]\n    S:data <\n        a\n        b\n    >\n}\n";
+        String cfg =
+                "# Configuration file\ndata {\n    # [default: a,b]\n    S:data <\n        a\n        b\n    >\n}\n";
         Files.writeString(splash, "#Sun Dec 13 12:00:00 CST 2026\nenabled=true\nrotate=false\n");
         Files.writeString(entities, "{\"list\":[{\"a\":1,\"b\":2}],\"name\":\"root\"}");
         Files.writeString(amulet, cfg);
@@ -33,7 +47,8 @@ class StartupEnvironmentRegressionTest {
         assertNotEquals(first, launch(dir, "setting", "miss"));
     }
 
-    @Test void valuesAndOrderSensitiveDataStillInvalidate(@TempDir Path dir) throws Exception {
+    @Test
+    void valuesAndOrderSensitiveDataStillInvalidate(@TempDir Path dir) throws Exception {
         String cfg = "# Configuration file\ndata {\n    S:data <\n        #one\n        two\n    >\n}\n";
         assertChange(dir, "list.cfg", cfg, cfg.replace("#one", "#other"));
         assertChange(dir, "custom.cfg", "#one", "#two");
@@ -51,7 +66,11 @@ class StartupEnvironmentRegressionTest {
         String field = "lastIdentifier = \"A\"";
         Files.createDirectories(dir.resolve("custom_mod"));
         assertChange(dir, "custom_mod/neofontrender-ui-enhancements.toml", "enabled = true", "enabled = false");
-        assertChange(dir, "other.toml", "[mainMenu.continueGame]\n" + field, "[mainMenu.continueGame]\nlastIdentifier = \"B\"");
+        assertChange(
+                dir,
+                "other.toml",
+                "[mainMenu.continueGame]\n" + field,
+                "[mainMenu.continueGame]\nlastIdentifier = \"B\"");
     }
 
     private static void assertChange(Path dir, String name, String before, String after) throws Exception {
@@ -65,7 +84,8 @@ class StartupEnvironmentRegressionTest {
         assertNotEquals(initial, changed, name);
     }
 
-    @Test void bothChainCachesKeepOnlyTheCurrentModVersion(@TempDir Path dir) throws Exception {
+    @Test
+    void bothChainCachesKeepOnlyTheCurrentModVersion(@TempDir Path dir) throws Exception {
         Path mod = Files.createDirectories(dir.resolve("mods")).resolve("sample.jar");
         Path cache = dir.resolve("cache/cleanroom-turbo");
         String[] versions = {"a", "a", "b", "c", "a", "a"};
@@ -73,12 +93,12 @@ class StartupEnvironmentRegressionTest {
             Files.writeString(mod, versions[i]);
             boolean reuse = i > 0 && versions[i].equals(versions[i - 1]);
             String env = launch(dir, "version-" + i, reuse ? "hit" : "miss").substring(4);
-            for (String name : java.util.List.of("transform-segments.bin", "complete-transforms.bin")) {
-                try (var in = new java.io.DataInputStream(Files.newInputStream(cache.resolve(name)))) {
+            for (String name : List.of("transform-segments.bin", "complete-transforms.bin")) {
+                try (var in = new DataInputStream(Files.newInputStream(cache.resolve(name)))) {
                     assertEquals(0x43544243, in.readInt());
                     assertEquals(3, in.readInt());
                     in.skipNBytes(32);
-                    assertEquals(env, java.util.HexFormat.of().formatHex(in.readNBytes(32)));
+                    assertEquals(env, HexFormat.of().formatHex(in.readNBytes(32)));
                     assertEquals("fixture", in.readUTF());
                     assertEquals(128, in.readInt());
                     in.skipNBytes(4 + 128);
@@ -88,20 +108,28 @@ class StartupEnvironmentRegressionTest {
         }
     }
 
-    @Test void configurationAndModContentsInvalidateDespiteIdenticalMetadata(@TempDir Path dir) throws Exception {
+    @Test
+    void configurationAndModContentsInvalidateDespiteIdenticalMetadata(@TempDir Path dir) throws Exception {
         Path config = Files.createDirectories(dir.resolve("config")).resolve("fugue.cfg");
-        Files.writeString(config, "old"); var stamp = Files.getLastModifiedTime(config);
+        Files.writeString(config, "old");
+        var stamp = Files.getLastModifiedTime(config);
         Path mod = Files.createDirectories(dir.resolve("mods/submods")).resolve("sample.jar");
-        Files.writeString(mod, "old"); var modStamp = Files.getLastModifiedTime(mod);
+        Files.writeString(mod, "old");
+        var modStamp = Files.getLastModifiedTime(mod);
         String first = launch(dir, "first");
-        Files.writeString(config, "new"); Files.setLastModifiedTime(config, stamp);
-        String changed = launch(dir, "config"); assertNotEquals(first, changed);
-        Files.setLastModifiedTime(config, java.nio.file.attribute.FileTime.fromMillis(stamp.toMillis() + 5000));
+        Files.writeString(config, "new");
+        Files.setLastModifiedTime(config, stamp);
+        String changed = launch(dir, "config");
+        assertNotEquals(first, changed);
+        Files.setLastModifiedTime(config, FileTime.fromMillis(stamp.toMillis() + 5000));
         assertEquals(changed, launch(dir, "timestamp"));
-        Files.writeString(mod, "new"); Files.setLastModifiedTime(mod, modStamp);
+        Files.writeString(mod, "new");
+        Files.setLastModifiedTime(mod, modStamp);
         assertNotEquals(changed, launch(dir, "mod"));
     }
-    @Test void debugComparesFilesWithoutChangingCacheIdentity(@TempDir Path dir) throws Exception {
+
+    @Test
+    void debugComparesFilesWithoutChangingCacheIdentity(@TempDir Path dir) throws Exception {
         Path config = Files.createDirectories(dir.resolve("config")).resolve("fugue.cfg");
         Path mod = Files.createDirectories(dir.resolve("mods")).resolve("first.jar");
         Files.writeString(config, "old");
@@ -118,7 +146,8 @@ class StartupEnvironmentRegressionTest {
         assertTrue(log.contains("Startup environment added: mods/second.jar"), log);
     }
 
-    @Test void arbitraryThirdPartyConfigsInvalidateAndVolatileFilesAreIgnored(@TempDir Path dir) throws Exception {
+    @Test
+    void arbitraryThirdPartyConfigsInvalidateAndVolatileFilesAreIgnored(@TempDir Path dir) throws Exception {
         Path toml = Files.createDirectories(dir.resolve("config/custom_mod")).resolve("core.toml");
         Path json = dir.resolve("config/actinium-options.json");
         Path worldSettings = Files.createDirectories(dir.resolve("config/jei")).resolve("worldSettings.cfg");
@@ -162,17 +191,38 @@ class StartupEnvironmentRegressionTest {
         String afterAdd = launch(dir, "after-add");
         assertNotEquals(afterJson, afterAdd);
     }
+
     private static String launch(Path dir, String phase, String... args) throws Exception {
         Path agent = Path.of("build/libs/cleanroom-turbo.jar").toAbsolutePath();
-        String cp = String.join(java.io.File.pathSeparator, agent.toString(),
-                Path.of(StartupEnvironmentProbe.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString());
+        String cp = String.join(
+                File.pathSeparator,
+                agent.toString(),
+                Path.of(StartupEnvironmentProbe.class
+                                .getProtectionDomain()
+                                .getCodeSource()
+                                .getLocation()
+                                .toURI())
+                        .toString());
         Path output = dir.resolve(phase + ".log");
-        var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin/java.exe").toString(),
-                "-Xmx128m", "-Dcleanroomturbo.debug=" + phase.startsWith("debug-"), "-javaagent:" + agent, "-cp", cp, StartupEnvironmentProbe.class.getName());
-        builder.command().addAll(java.util.List.of(args));
-        var process = builder.directory(dir.toFile()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
-        if (!process.waitFor(15, TimeUnit.SECONDS)) { process.destroyForcibly(); fail("环境指纹探针超时"); }
-        String log = Files.readString(output); assertEquals(0, process.exitValue(), log);
+        var builder = new ProcessBuilder(
+                Path.of(System.getProperty("java.home"), "bin/java.exe").toString(),
+                "-Xmx128m",
+                "-Dcleanroomturbo.debug=" + phase.startsWith("debug-"),
+                "-javaagent:" + agent,
+                "-cp",
+                cp,
+                StartupEnvironmentProbe.class.getName());
+        builder.command().addAll(List.of(args));
+        var process = builder.directory(dir.toFile())
+                .redirectErrorStream(true)
+                .redirectOutput(output.toFile())
+                .start();
+        if (!process.waitFor(15, TimeUnit.SECONDS)) {
+            process.destroyForcibly();
+            fail("环境指纹探针超时");
+        }
+        String log = Files.readString(output);
+        assertEquals(0, process.exitValue(), log);
         return log.lines().filter(line -> line.startsWith("ENV ")).findFirst().orElseThrow();
     }
 }

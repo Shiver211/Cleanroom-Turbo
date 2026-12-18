@@ -7,8 +7,8 @@ import com.shiver.cleanroomturbo.runtime.discovery.DiscoveryClassCache;
 import com.shiver.cleanroomturbo.runtime.transform.CompleteTransformCache;
 import com.shiver.cleanroomturbo.runtime.transform.PersistentTransformCache;
 import com.shiver.cleanroomturbo.runtime.transform.TransformChainCache;
-
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -22,54 +22,93 @@ public final class RuntimeDiskCaches {
     private static final long MIB = 1024L * 1024;
     private static final AtomicBoolean startupFinished = new AtomicBoolean();
 
-    private record State(ArchiveFingerprints fingerprints, PersistentByteCache rawBytes,
-                         RawClassDiskCache raw, PersistentByteCache transforms, PersistentByteCache chains,
-                         PersistentByteCache complete, PersistentByteCache discovery,
-                         CompletableFuture<String> agentHash, CompletableFuture<String> environment, RawClassPreloader preloader,
-                         ScheduledExecutorService cleanup) {}
+    private record State(
+            ArchiveFingerprints fingerprints,
+            PersistentByteCache rawBytes,
+            RawClassDiskCache raw,
+            PersistentByteCache transforms,
+            PersistentByteCache chains,
+            PersistentByteCache complete,
+            PersistentByteCache discovery,
+            CompletableFuture<String> agentHash,
+            CompletableFuture<String> environment,
+            RawClassPreloader preloader,
+            ScheduledExecutorService cleanup) {}
 
     private RuntimeDiskCaches() {}
 
     public static synchronized void start() {
-        if (state != null || !TurboConfig.isDiskCacheEnabled()) return;
-        if (!TurboConfig.isClassBytesDiskCacheEnabled() && !TurboConfig.isTransformDiskCacheEnabled()
-                && !TurboConfig.isDiscoveryCacheEnabled()) return;
+        if (state != null || !TurboConfig.isDiskCacheEnabled()) {
+            return;
+        }
+        if (!TurboConfig.isClassBytesDiskCacheEnabled()
+                && !TurboConfig.isTransformDiskCacheEnabled()
+                && !TurboConfig.isDiscoveryCacheEnabled()) {
+            return;
+        }
         Path directory;
-        try { directory = Path.of(TurboConfig.getCacheDir()); }
-        catch (RuntimeException e) {
+        try {
+            directory = Path.of(TurboConfig.getCacheDir());
+        } catch (RuntimeException e) {
             TurboConfig.warn("Ignoring invalid disk cache directory", e);
             return;
         }
         var hashes = new ArchiveFingerprints();
         PersistentByteCache raw = TurboConfig.isClassBytesDiskCacheEnabled()
-                ? new PersistentByteCache(directory.resolve("raw-classes.bin"),
-                        Math.max(TurboConfig.getRawCacheMemoryMiB(), TurboConfig.isClassBytesPreloadEnabled()
-                                ? TurboConfig.getRawPreloadMiB() : 0) * MIB,
-                        TurboConfig.getRawCacheDiskMiB() * MIB, false, TurboConfig.isClassBytesPreloadEnabled()) : null;
+                ? new PersistentByteCache(
+                        directory.resolve("raw-classes.bin"),
+                        Math.max(
+                                        TurboConfig.getRawCacheMemoryMiB(),
+                                        TurboConfig.isClassBytesPreloadEnabled() ? TurboConfig.getRawPreloadMiB() : 0)
+                                * MIB,
+                        TurboConfig.getRawCacheDiskMiB() * MIB,
+                        false,
+                        TurboConfig.isClassBytesPreloadEnabled())
+                : null;
         PersistentByteCache transforms = TurboConfig.isTransformDiskCacheEnabled()
-                ? new PersistentByteCache(directory.resolve("pure-transforms.bin"),
-                        TurboConfig.getTransformCacheMemoryMiB() * MIB, TurboConfig.getTransformCacheDiskMiB() * MIB) : null;
+                ? new PersistentByteCache(
+                        directory.resolve("pure-transforms.bin"),
+                        TurboConfig.getTransformCacheMemoryMiB() * MIB,
+                        TurboConfig.getTransformCacheDiskMiB() * MIB)
+                : null;
         CompletableFuture<String> agentHash = CompletableFuture.completedFuture(null);
         CompletableFuture<String> environment = CompletableFuture.completedFuture("");
-        PersistentByteCache chains = null, complete = null;
+        PersistentByteCache chains = null;
+        PersistentByteCache complete = null;
         if (transforms != null) {
             try {
                 agentHash = hashes.hash(PersistentTransformCache.classSourcePath(TransformChainCache.class), true);
                 environment = StartupEnvironment.collect(hashes);
                 long budget = TurboConfig.getTransformCacheDiskMiB() * MIB;
-                chains = PersistentByteCache.forTransformChain(directory.resolve("transform-segments.bin"), budget, agentHash, environment);
-                complete = PersistentByteCache.forTransformChain(directory.resolve("complete-transforms.bin"), budget, agentHash, environment);
+                chains = PersistentByteCache.forTransformChain(
+                        directory.resolve("transform-segments.bin"), budget, agentHash, environment);
+                complete = PersistentByteCache.forTransformChain(
+                        directory.resolve("complete-transforms.bin"), budget, agentHash, environment);
             } catch (Exception e) {
                 TurboConfig.warn("Agent fingerprint unavailable; keeping live transformation", e);
             }
         }
-        PersistentByteCache discovery = TurboConfig.isDiscoveryCacheEnabled() && !Boolean.getBoolean("fml.enableJsonAnnotations")
-                ? new PersistentByteCache(directory.resolve("discovery-classes.bin"), 64 * MIB, 128 * MIB) : null;
-        var cleanup = Executors.newSingleThreadScheduledExecutor(
-                Thread.ofPlatform().daemon().name("CleanroomTurbo-cache-cleanup").factory());
+        PersistentByteCache discovery =
+                TurboConfig.isDiscoveryCacheEnabled() && !Boolean.getBoolean("fml.enableJsonAnnotations")
+                        ? new PersistentByteCache(directory.resolve("discovery-classes.bin"), 64 * MIB, 128 * MIB)
+                        : null;
+        var cleanup = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform()
+                .daemon()
+                .name("CleanroomTurbo-cache-cleanup")
+                .factory());
         startupFinished.set(false);
-        state = new State(hashes, raw, raw == null ? null : new RawClassDiskCache(raw, hashes), transforms, chains, complete, discovery, agentHash,
-                environment, TurboConfig.isClassBytesPreloadEnabled() ? new RawClassPreloader() : null, cleanup);
+        state = new State(
+                hashes,
+                raw,
+                raw == null ? null : new RawClassDiskCache(raw, hashes),
+                transforms,
+                chains,
+                complete,
+                discovery,
+                agentHash,
+                environment,
+                TurboConfig.isClassBytesPreloadEnabled() ? new RawClassPreloader() : null,
+                cleanup);
     }
 
     public static RawClassDiskCache.Archive rawArchive(Path archive, boolean signed) {
@@ -94,7 +133,8 @@ public final class RuntimeDiskCaches {
 
     public static DiscoveryClassCache.Store discovery() {
         State current = state;
-        return current == null || current.discovery == null ? null
+        return current == null || current.discovery == null
+                ? null
                 : new DiscoveryClassCache.Store(current.discovery, current.fingerprints);
     }
 
@@ -108,10 +148,11 @@ public final class RuntimeDiskCaches {
         return current == null ? "" : current.environment.getNow("");
     }
 
-    /** AVAILABLE 后短暂保留启动缓存，供主菜单尾段加载使用。 */
     public static void onLoaderState(Object loaderState) {
         State current = state;
-        if (current != null && loaderState instanceof Enum<?> value && value.name().equals("AVAILABLE")
+        if (current != null
+                && loaderState instanceof Enum<?> value
+                && value.name().equals("AVAILABLE")
                 && startupFinished.compareAndSet(false, true)) {
             current.cleanup.schedule(RuntimeDiskCaches::close, 5, TimeUnit.SECONDS);
         }
@@ -124,12 +165,16 @@ public final class RuntimeDiskCaches {
 
     public static void requestPreload(ArchiveResourceIndex index) {
         State current = state;
-        if (current != null && current.preloader != null) current.preloader.request(index);
+        if (current != null && current.preloader != null) {
+            current.preloader.request(index);
+        }
     }
 
     static void awaitPreload(ArchiveResourceIndex index) throws Exception {
         State current = state;
-        if (current != null && current.preloader != null) current.preloader.await(index);
+        if (current != null && current.preloader != null) {
+            current.preloader.await(index);
+        }
     }
 
     public static CompletableFuture<String> libraryHash(Path archive) {
@@ -137,7 +182,7 @@ public final class RuntimeDiskCaches {
         return current == null ? CompletableFuture.completedFuture(null) : current.fingerprints.hash(archive, true);
     }
 
-    public static String discoveryHash(Path archive, java.io.InputStream input) throws IOException {
+    public static String discoveryHash(Path archive, InputStream input) throws IOException {
         State current = state;
         return current == null ? Sha256.of(input) : current.fingerprints.forDiscovery(archive, input);
     }
@@ -150,13 +195,19 @@ public final class RuntimeDiskCaches {
 
     public static void primeArchiveHash(Path archive) {
         State current = state;
-        if (current != null) current.fingerprints.hash(archive);
+        if (current != null) {
+            current.fingerprints.hash(archive);
+        }
     }
 
     public static synchronized void close() {
         State current = state;
-        if (current == null) return;
-        if (current.preloader != null) current.preloader.close();
+        if (current == null) {
+            return;
+        }
+        if (current.preloader != null) {
+            current.preloader.close();
+        }
         state = null;
         current.cleanup.shutdown();
         current.fingerprints.close();
@@ -166,7 +217,8 @@ public final class RuntimeDiskCaches {
         }
         if (current.transforms != null) {
             current.transforms.close();
-            TurboConfig.info("Transform disk cache: " + current.transforms.stats() + ", usable=" + PersistentTransformCache.stats());
+            TurboConfig.info("Transform disk cache: " + current.transforms.stats() + ", usable="
+                    + PersistentTransformCache.stats());
         }
         if (current.chains != null) {
             current.chains.close();
@@ -174,17 +226,29 @@ public final class RuntimeDiskCaches {
         }
         if (current.complete != null) {
             current.complete.close();
-            TurboConfig.info("Complete cache: " + CompleteTransformCache.stats()
-                    + ", fastDeobfReplays=" + CompleteTransformCache.fastDeobfReplays());
+            TurboConfig.info("Complete cache: " + CompleteTransformCache.stats() + ", fastDeobfReplays="
+                    + CompleteTransformCache.fastDeobfReplays());
         }
-        if (current.discovery != null) current.discovery.close();
+        if (current.discovery != null) {
+            current.discovery.close();
+        }
         ArchiveResourceIndex.releasePreloadedClasses();
         TransformChainCache.release();
         CompleteTransformCache.release();
-        if (current.rawBytes != null) current.rawBytes.releaseMemory();
-        if (current.transforms != null) current.transforms.releaseMemory();
-        if (current.chains != null) current.chains.releaseMemory();
-        if (current.complete != null) current.complete.releaseMemory();
-        if (current.discovery != null) current.discovery.releaseMemory();
+        if (current.rawBytes != null) {
+            current.rawBytes.releaseMemory();
+        }
+        if (current.transforms != null) {
+            current.transforms.releaseMemory();
+        }
+        if (current.chains != null) {
+            current.chains.releaseMemory();
+        }
+        if (current.complete != null) {
+            current.complete.releaseMemory();
+        }
+        if (current.discovery != null) {
+            current.discovery.releaseMemory();
+        }
     }
 }

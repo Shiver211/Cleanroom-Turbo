@@ -1,12 +1,13 @@
 package com.shiver.cleanroomturbo.runtime.transform;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.tree.ClassNode;
-
-import java.io.IOException;
-
-import static org.junit.jupiter.api.Assertions.*;
 
 class NameGuardProbeTest {
     private static boolean enabled;
@@ -18,13 +19,22 @@ class NameGuardProbeTest {
         try (var in = NameGuardProbeTest.class.getResourceAsStream("NameGuardProbeTest.class")) {
             new ClassReader(in).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
         }
-        return NameGuardProbe.trace(node.methods.stream().filter(m -> m.name.equals(method)).findFirst().orElseThrow());
+        return NameGuardProbe.trace(node.methods.stream()
+                .filter(m -> m.name.equals(method))
+                .findFirst()
+                .orElseThrow());
     }
 
     byte[] byName(String name, String target, byte[] input) {
-        if (input == null) return null;
-        if (!"raw".equals(name) && !target.startsWith("app.")) return input;
-        if (enabled) input[0]++;
+        if (input == null) {
+            return null;
+        }
+        if (!"raw".equals(name) && !target.startsWith("app.")) {
+            return input;
+        }
+        if (enabled) {
+            input[0]++;
+        }
         return input;
     }
 
@@ -36,7 +46,9 @@ class NameGuardProbeTest {
     }
 
     byte[] readFirst(String name, String target, byte[] input) {
-        if (enabled && target.equals("app.X")) return null;
+        if (enabled && target.equals("app.X")) {
+            return null;
+        }
         return input;
     }
 
@@ -68,7 +80,8 @@ class NameGuardProbeTest {
         return "app.X".equals(target) ? null : input;
     }
 
-    @Test void recognizesOnlyTheProvenPath() throws IOException {
+    @Test
+    void recognizesOnlyTheProvenPath() throws IOException {
         var r = analyze("byName");
         assertTrue(r.canSkip(new NameGuardProbe.Names("x", "pkg.X"), true));
         assertFalse(r.canSkip(new NameGuardProbe.Names("raw", "pkg.X"), true));
@@ -77,22 +90,28 @@ class NameGuardProbeTest {
         assertFalse(r.canSkip(new NameGuardProbe.Names("x", "pkg.X"), false));
     }
 
-    @Test void keepsStringSwitchTargetsAndHashCollisionsLive() throws IOException {
+    @Test
+    void keepsStringSwitchTargetsAndHashCollisionsLive() throws IOException {
         var r = analyze("bySwitch");
         assertTrue(r.canSkip(new NameGuardProbe.Names("x", "pkg.X"), true));
         assertEquals("Aa".hashCode(), "BB".hashCode());
-        for (String name : new String[]{"Aa", "BB", "other"})
+        for (String name : new String[] {"Aa", "BB", "other"}) {
             assertFalse(r.canSkip(new NameGuardProbe.Names("x", name), true), name);
+        }
     }
 
-    @Test void rejectsEffectsAndOtherReturns() throws IOException {
-        for (String method : new String[]{"readFirst", "writeFirst", "differentResult", "locked"})
+    @Test
+    void rejectsEffectsAndOtherReturns() throws IOException {
+        for (String method : new String[] {"readFirst", "writeFirst", "differentResult", "locked"}) {
             assertFalse(analyze(method).canSkip(new NameGuardProbe.Names("x", "pkg.X"), true), method);
+        }
     }
 
-    @Test void keepsWritesAndUnknownCallsBeforeTheGuardLive() throws IOException {
+    @Test
+    void keepsWritesAndUnknownCallsBeforeTheGuardLive() throws IOException {
         assertTrue(analyze("recordName").reason().startsWith("PUTFIELD "));
         assertTrue(analyze("writeFlag").reason().startsWith("PUTSTATIC "));
-        assertEquals("INVOKESTATIC java/lang/System.nanoTime", analyze("unknownCall").reason());
+        assertEquals(
+                "INVOKESTATIC java/lang/System.nanoTime", analyze("unknownCall").reason());
     }
 }

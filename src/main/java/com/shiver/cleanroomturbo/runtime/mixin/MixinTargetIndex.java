@@ -1,7 +1,6 @@
 package com.shiver.cleanroomturbo.runtime.mixin;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
-
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -33,8 +32,7 @@ public final class MixinTargetIndex {
         boolean terminal;
     }
 
-    private MixinTargetIndex() {
-    }
+    private MixinTargetIndex() {}
 
     public static boolean matchesAnyConfig(Object processor, List<?> configs, int currentEpoch, String className) {
         if (processor == null || configs == null || className == null || reflectionFailed) {
@@ -66,7 +64,9 @@ public final class MixinTargetIndex {
             Set<String> newTargets = new HashSet<>(Math.max(64, size * 4));
             List<String> prefixes = new ArrayList<>(size);
             for (Object cfg : configs) {
-                if (cfg == null) continue;
+                if (cfg == null) {
+                    continue;
+                }
                 ensureFields(cfg.getClass());
                 String pkg = (String) mixinPackageField.get(cfg);
                 if (pkg != null && !pkg.isEmpty()) {
