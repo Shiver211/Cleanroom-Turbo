@@ -3,6 +3,7 @@ package com.shiver.cleanroomturbo.runtime.transform;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -16,6 +17,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -235,10 +238,11 @@ class CompleteTransformCacheTest {
         assertTrue(MixinCacheGuard.isActiveProxy(new Object()));
 
         String mixin = "org.spongepowered.asm.mixin.transformer.Proxy";
+        TransformChainCache.Context deobfCtx = t -> "deobf:" + DeobfRuntimeHelper.mappingFingerprint();
         TransformChainCache.Node[] nodes = {
             new TransformChainCache.Node(invoke, "m", "", null, null, null, mixin, true, false, false),
             new TransformChainCache.Node(
-                    invoke, "d", "", null, null, null, FORGE + "DeobfuscationTransformer", true, true, false),
+                    invoke, "d", "", null, deobfCtx, null, FORGE + "DeobfuscationTransformer", true, true, false),
             new TransformChainCache.Node(invoke, "m", "", null, null, null, mixin, true, false, false),
             new TransformChainCache.Node(invoke, "c", "", null, null, null, "mod.SomeTransformer", true, false, false),
             new TransformChainCache.Node(invoke, "m", "", null, null, null, mixin, true, false, false),
@@ -250,10 +254,13 @@ class CompleteTransformCacheTest {
         assertNotNull(region);
         assertEquals(0, region.start());
         assertEquals(6, region.end());
+        assertArrayEquals(new int[] {1}, region.contextual(), "Deobf context must guard whole-chain region");
         assertArrayEquals(new int[] {4}, region.mixins(), "Only active Mixin proxy at index 4 should guard region");
         assertNotNull(region.preMixin(), "Pre-Mixin sub-region [0, 4) should be compiled for Mixin targets");
         assertEquals(0, region.preMixin().start());
         assertEquals(4, region.preMixin().end());
+        assertArrayEquals(
+                new int[] {1}, region.preMixin().contextual(), "Deobf context must guard pre-Mixin prefix region");
         assertEquals(0, region.preMixin().mixins().length);
     }
 
@@ -282,5 +289,52 @@ class CompleteTransformCacheTest {
         Map<String, Object> original = new ConcurrentHashMap<>();
         Object returned = cls.getMethod("of", Map.class, boolean.class).invoke(null, original, true);
         assertSame(original, returned);
+    }
+
+    @Test
+    void deobfMappingFingerprintIsOrderIndependentAndInvalidatesOnChange() {
+        try {
+            Map<String, String> classesA = new LinkedHashMap<>();
+            classesA.put("obf/A", "named/A");
+            classesA.put("obf/B", "named/cold");
+            Map<String, String> classesB = new LinkedHashMap<>();
+            classesB.put("obf/B", "named/cold");
+            classesB.put("obf/A", "named/A");
+
+            Map<String, Map<String, String>> fieldsA = Map.of("obf/A", Map.of("f:I", "field_1"));
+            Map<String, Map<String, String>> methodsA = Map.of("obf/A", Map.of("m()V", "func_1"));
+
+            DeobfRuntimeHelper.onSetup(null, classesA, methodsA, fieldsA, new HashMap<>(), new HashMap<>());
+            String fpA = DeobfRuntimeHelper.mappingFingerprint();
+            assertEquals(32, fpA.length());
+
+            DeobfRuntimeHelper.onSetup(null, classesB, methodsA, fieldsA, new HashMap<>(), new HashMap<>());
+            assertEquals(fpA, DeobfRuntimeHelper.mappingFingerprint(), "Mapping fingerprint must ignore map order");
+
+            Map<String, String> changedClass = new LinkedHashMap<>();
+            changedClass.put("obf/A", "named/A");
+            changedClass.put("obf/B", "named/warm");
+            DeobfRuntimeHelper.onSetup(null, changedClass, methodsA, fieldsA, new HashMap<>(), new HashMap<>());
+            assertNotEquals(
+                    fpA,
+                    DeobfRuntimeHelper.mappingFingerprint(),
+                    "Changing a class mapping must invalidate the @deobf fingerprint");
+
+            Map<String, Map<String, String>> changedField = Map.of("obf/A", Map.of("f:I", "field_2"));
+            DeobfRuntimeHelper.onSetup(null, classesA, methodsA, changedField, new HashMap<>(), new HashMap<>());
+            assertNotEquals(
+                    fpA,
+                    DeobfRuntimeHelper.mappingFingerprint(),
+                    "Changing a field mapping must invalidate the @deobf fingerprint");
+
+            Map<String, Map<String, String>> changedMethod = Map.of("obf/A", Map.of("m()V", "func_2"));
+            DeobfRuntimeHelper.onSetup(null, classesA, changedMethod, fieldsA, new HashMap<>(), new HashMap<>());
+            assertNotEquals(
+                    fpA,
+                    DeobfRuntimeHelper.mappingFingerprint(),
+                    "Changing a method mapping must invalidate the @deobf fingerprint");
+        } finally {
+            DeobfRuntimeHelper.onSetup(null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+        }
     }
 }

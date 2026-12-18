@@ -9,6 +9,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.Enumeration;
@@ -31,10 +33,15 @@ public final class ResourcePackRuntimeHelper {
     private static final boolean ON_WINDOWS =
             System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     private static final int MAX_FOLDER_CACHE_DIRS = 8192;
+    private static final long RACY_MTIME_WINDOW_NANOS = 250_000_000L;
     private static final ConcurrentHashMap<String, CachedDirectory> FOLDER_DIR_CACHE = new ConcurrentHashMap<>(512);
 
     private record CachedDirectory(
-            String canonicalSlash, Set<String> exactFiles, Set<String> lowerFiles, boolean hasSpecialChild) {}
+            String canonicalSlash,
+            Set<String> exactFiles,
+            Set<String> lowerFiles,
+            boolean hasSpecialChild,
+            FileTime lastModified) {}
 
     private ResourcePackRuntimeHelper() {}
 
@@ -70,10 +77,23 @@ public final class ResourcePackRuntimeHelper {
             return validatePathSlow(file, name);
         }
 
+        Path parentPath = parent.toPath();
+        FileTime currentMtime = readLastModifiedTime(parentPath);
+        if (currentMtime == null) {
+            return validatePathSlow(file, name);
+        }
+
         String parentKey = parent.getPath();
         CachedDirectory dir = FOLDER_DIR_CACHE.get(parentKey);
+        if (dir != null && !currentMtime.equals(dir.lastModified)) {
+            FOLDER_DIR_CACHE.remove(parentKey, dir);
+            dir = null;
+        }
         if (dir == null) {
-            dir = scanDirectory(parent);
+            if (isRacyMtime(currentMtime)) {
+                return validatePathSlow(file, name);
+            }
+            dir = scanDirectory(parent, parentPath, currentMtime);
             if (dir == null) {
                 return validatePathSlow(file, name);
             }
@@ -81,8 +101,10 @@ public final class ResourcePackRuntimeHelper {
                 FOLDER_DIR_CACHE.clear();
             }
             CachedDirectory prev = FOLDER_DIR_CACHE.putIfAbsent(parentKey, dir);
-            if (prev != null) {
+            if (prev != null && currentMtime.equals(prev.lastModified)) {
                 dir = prev;
+            } else if (prev != null) {
+                FOLDER_DIR_CACHE.replace(parentKey, prev, dir);
             }
         }
 
@@ -146,11 +168,37 @@ public final class ResourcePackRuntimeHelper {
         return true;
     }
 
-    private static CachedDirectory scanDirectory(File parent) {
+    private static FileTime readLastModifiedTime(Path dirPath) {
+        try {
+            return Files.getLastModifiedTime(dirPath);
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Avoid caching directories modified within the current OS filesystem timestamp granularity window
+     * so rapid create-then-rename sequences (e.g. {@code stone.png -> Stone.png} within one NTFS clock tick)
+     * cannot leave a stale snapshot with an identical {@code lastModifiedTime}.
+     */
+    private static boolean isRacyMtime(FileTime mtime) {
+        Instant now = Instant.now();
+        Instant mod = mtime.toInstant();
+        long diffSeconds = now.getEpochSecond() - mod.getEpochSecond();
+        if (diffSeconds < 0) {
+            return true;
+        }
+        if (diffSeconds > 1) {
+            return false;
+        }
+        long diffNanos = diffSeconds * 1_000_000_000L + (now.getNano() - mod.getNano());
+        return diffNanos < RACY_MTIME_WINDOW_NANOS;
+    }
+
+    private static CachedDirectory scanDirectory(File parent, Path dirPath, FileTime expectedMtime) {
         try {
             String canonical = parent.getCanonicalPath();
             String canonicalSlash = ON_WINDOWS ? canonical.replace('\\', '/') : canonical;
-            Path dirPath = parent.toPath();
             Set<String> exact = new HashSet<>(32);
             Set<String> lower = ON_WINDOWS ? new HashSet<>(32) : Collections.emptySet();
             boolean[] hasSpecial = {false};
@@ -178,7 +226,11 @@ public final class ResourcePackRuntimeHelper {
                     return FileVisitResult.CONTINUE;
                 }
             });
-            return new CachedDirectory(canonicalSlash, exact, lower, hasSpecial[0]);
+            FileTime afterMtime = Files.getLastModifiedTime(dirPath);
+            if (!expectedMtime.equals(afterMtime)) {
+                return null;
+            }
+            return new CachedDirectory(canonicalSlash, exact, lower, hasSpecial[0], expectedMtime);
         } catch (IOException | RuntimeException e) {
             return null;
         }

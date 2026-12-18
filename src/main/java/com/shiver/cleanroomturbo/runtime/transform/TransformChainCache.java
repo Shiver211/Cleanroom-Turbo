@@ -481,6 +481,12 @@ public final class TransformChainCache {
                         return live(type, invoke, "missing AT rules");
                     }
                 }
+                if (replay && logicalName.equals(FORGE + "DeobfuscationTransformer") && context == null) {
+                    context = transformer -> {
+                        String fp = DeobfRuntimeHelper.mappingFingerprint();
+                        return fp.isEmpty() ? null : "deobf:" + fp;
+                    };
+                }
                 MethodHandle ruleReader = rules;
                 Context reader = context;
                 Field parent = delegate;
@@ -776,17 +782,21 @@ public final class TransformChainCache {
                             complete.recordDeobf(trace.merged, trace.internalName, trace.superName, trace.interfaces);
                         }
                         if (out != null && out != deobfInput) {
-                            byte[] storedOut = Arrays.equals(deobfInput, out) ? null : out.clone();
-                            pendingDeobf = new CompleteTransformCache.PendingDeobf(
-                                    start,
-                                    inHi,
-                                    inLo,
-                                    inLen,
-                                    storedOut,
-                                    trace.merged,
-                                    trace.internalName,
-                                    trace.superName,
-                                    trace.interfaces);
+                            String mappingFp = DeobfRuntimeHelper.mappingFingerprint();
+                            if (mappingFp != null && !mappingFp.isEmpty()) {
+                                byte[] storedOut = Arrays.equals(deobfInput, out) ? null : out.clone();
+                                pendingDeobf = new CompleteTransformCache.PendingDeobf(
+                                        start,
+                                        mappingFp,
+                                        inHi,
+                                        inLo,
+                                        inLen,
+                                        storedOut,
+                                        trace.merged,
+                                        trace.internalName,
+                                        trace.superName,
+                                        trace.interfaces);
+                            }
                         }
                     }
                     bytes = out;

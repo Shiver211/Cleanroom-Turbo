@@ -319,6 +319,8 @@ public final class ArchiveResourceIndex {
         }
     }
 
+    private record VerifiedBytesSnapshot(byte[] bytes, CodeSigner[] signers) {}
+
     private static final class CachedClass {
         static final CachedClass MISSING = new CachedClass(null);
         final JarEntry entry;
@@ -389,6 +391,7 @@ public final class ArchiveResourceIndex {
             if (verify) {
                 signers = entry.getCodeSigners();
                 verified = true;
+                preVerified = false;
             }
             if (TurboConfig.isClassBytesCacheEnabled()
                     && (rawBytes != null || (retain && index.retainClassBytes(bytes.length)))) {
@@ -403,8 +406,13 @@ public final class ArchiveResourceIndex {
             return bytes == rawBytes ? bytes.clone() : bytes;
         }
 
-        synchronized CodeSigner[] signersCopy() {
-            return signers == null ? null : signers.clone();
+        synchronized VerifiedBytesSnapshot bytesAndSignersCopy(
+                ArchiveResourceIndex index, JarSource source, boolean verify, boolean retain, boolean includeSigners)
+                throws IOException {
+            byte[] bytes = rawBytes(index, source, verify, retain);
+            byte[] copy = bytes == rawBytes ? bytes.clone() : bytes;
+            CodeSigner[] signerCopy = includeSigners && signers != null ? signers.clone() : null;
+            return new VerifiedBytesSnapshot(copy, signerCopy);
         }
 
         synchronized ClassFileScanner.SuperHeader headerCopy(ArchiveResourceIndex index, JarSource source)
@@ -1099,18 +1107,22 @@ public final class ArchiveResourceIndex {
             if (cached != null && (!needMetadata || !bestJar.isSigned)) {
                 bytes = cached;
             } else {
+                boolean wantSigners = needMetadata && bestJar.isSigned;
                 if (hit.classEntry != null) {
-                    bytes = hit.classEntry.bytesCopy(index, bestJar, bestJar.isSigned, resourceCache == null);
+                    VerifiedBytesSnapshot snapshot = hit.classEntry.bytesAndSignersCopy(
+                            index, bestJar, bestJar.isSigned, resourceCache == null, wantSigners);
+                    bytes = snapshot.bytes();
+                    signers = snapshot.signers();
                 } else {
                     try (InputStream in = bestJar.jarFile.getInputStream(bestEntry)) {
                         bytes = readStreamFully(in, bestEntry.getSize());
                     }
+                    if (wantSigners) {
+                        signers = bestEntry.getCodeSigners();
+                    }
                 }
                 if (resourceCache != null && bytes != null) {
                     resourceCache.putIfAbsent(untransformedName, bytes);
-                }
-                if (needMetadata && bestJar.isSigned) {
-                    signers = hit.classEntry != null ? hit.classEntry.signersCopy() : bestEntry.getCodeSigners();
                 }
             }
             Manifest manifest = null;

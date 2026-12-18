@@ -149,6 +149,7 @@ public final class CompleteTransformCache {
 
     record PendingDeobf(
             int nodeIndex,
+            String mappingFingerprint,
             long hashHi,
             long hashLo,
             int rawLength,
@@ -168,9 +169,13 @@ public final class CompleteTransformCache {
         if (isExcludedGeneratedTarget(target) || !DeobfRuntimeHelper.canFastReplayDeobf()) {
             return null;
         }
+        String mappingFingerprint = DeobfRuntimeHelper.mappingFingerprint();
+        if (mappingFingerprint == null || mappingFingerprint.isEmpty()) {
+            return null;
+        }
         long hashHi = FastHash.hashHi(input);
         long hashLo = FastHash.hashLo(input);
-        String key = buildDeobfKey(pipeline, nodeIndex, name, target, hashHi, hashLo);
+        String key = buildDeobfKey(pipeline, nodeIndex, mappingFingerprint, name, target, hashHi, hashLo);
         byte[] data = cache.getShared(key);
         if (data == null) {
             return null;
@@ -206,7 +211,11 @@ public final class CompleteTransformCache {
         if (name == null || target == null || isExcludedGeneratedTarget(target)) {
             return;
         }
-        String key = buildDeobfKey(pipeline, pending.nodeIndex, name, target, pending.hashHi, pending.hashLo);
+        if (pending.mappingFingerprint == null || pending.mappingFingerprint.isEmpty()) {
+            return;
+        }
+        String key = buildDeobfKey(
+                pipeline, pending.nodeIndex, pending.mappingFingerprint, name, target, pending.hashHi, pending.hashLo);
         var replay = new DeobfReplay(
                 pending.merged,
                 pending.internalName,
@@ -225,16 +234,18 @@ public final class CompleteTransformCache {
     private static String buildDeobfKey(
             TransformChainCache.Pipeline pipeline,
             int nodeIndex,
+            String mappingFingerprint,
             String name,
             String target,
             long hashHi,
             long hashLo) {
-        StringBuilder sb = new StringBuilder(pipeline.signature().length() + name.length() + target.length() + 56);
+        StringBuilder sb = new StringBuilder(
+                pipeline.signature().length() + mappingFingerprint.length() + name.length() + target.length() + 56);
         sb.append(pipeline.signature())
                 .append("/@deobf/")
                 .append(nodeIndex)
-                .append("/e")
-                .append(DeobfRuntimeHelper.setupEpoch())
+                .append("/m")
+                .append(mappingFingerprint)
                 .append('/')
                 .append(FastHash.toHex128(hashHi, hashLo))
                 .append('/');

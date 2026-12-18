@@ -414,6 +414,11 @@ public final class CompleteTransformProbe implements Opcodes {
         biMapField.set(remapper, biMap);
         var chain = List.of(deobf, mutator);
         TransformChainCache.awaitPipeline(chain);
+        Object noop = game.loadClass("fixture.Noop0").getConstructor().newInstance();
+        Field noopCalls = noop.getClass().getField("calls");
+        int prevNoopCalls = noopCalls.getInt(null);
+        var wholeChain = List.of(deobf, noop);
+        TransformChainCache.awaitPipeline(wholeChain);
         var mapped = new ClassWriter(0);
         mapped.visit(V21, ACC_PUBLIC, "fixture/StandaloneDeobf", null, "java/lang/Object", new String[] {
             "java/io/Serializable"
@@ -424,10 +429,26 @@ public final class CompleteTransformProbe implements Opcodes {
         DeobfRuntimeHelper.onSetup(
                 remapper, Map.of("obf/Changed", "named/Changed"), Map.of(), Map.of(), new HashMap<>(), new HashMap<>());
         try {
+            // 1. Whole-chain region containing real DeobfuscationTransformer: must hit on same mapping,
+            // and invalidate when mappings change across launches.
+            long hitsBeforeWhole = CompleteTransformCache.stats().hits();
+            byte[] wholeOut = TransformChainCache.run(
+                    wholeChain, "fixture.StandaloneDeobf", "fixture.StandaloneDeobf", input.clone());
+            var wholeNode = new ClassNode();
+            new ClassReader(wholeOut).accept(wholeNode, 0);
+            check(
+                    "Lnamed/Changed;".equals(wholeNode.fields.getFirst().desc),
+                    "expected whole-chain remapped field descriptor Lnamed/Changed;");
+            if (phase.equals("warm")) {
+                check(
+                        CompleteTransformCache.stats().hits() > hitsBeforeWhole,
+                        "warm whole-chain deobf region should hit cache when mappings match");
+            }
+
+            // 2. Non-pure region (Mutator flips out[0]): whole region is non-pure so only @deobf fallback caches it.
             long beforeReplays = CompleteTransformCache.fastDeobfReplays();
             byte[] out =
                     TransformChainCache.run(chain, "fixture.StandaloneDeobf", "fixture.StandaloneDeobf", input.clone());
-            // Mutator flipped out[0] after deobf, making the whole region non-pure so only @deobf fallback caches it.
             check(out != null && out[0] == (byte) (input[0] ^ 1), "standalone deobf pipeline output mismatch");
             byte[] unflipped = out.clone();
             unflipped[0] ^= 1;
@@ -446,8 +467,70 @@ public final class CompleteTransformProbe implements Opcodes {
                                 && "java/lang/Object".equals(hdr.superName)
                                 && Arrays.equals(hdr.interfaces, new String[] {"java/io/Serializable"}),
                         "standalone @deobf cache failed to replay super header");
+
+                // Swapping the actual class mapping must invalidate BOTH whole-chain and standalone @deobf entries.
+                Object swappedBiMap = game.loadClass("com.google.common.collect.HashBiMap")
+                        .getMethod("create", Map.class)
+                        .invoke(null, Map.of("obf/Changed", "named/WarmSwapped"));
+                biMapField.set(remapper, swappedBiMap);
+                DeobfRuntimeHelper.onSetup(
+                        remapper,
+                        Map.of("obf/Changed", "named/WarmSwapped"),
+                        Map.of(),
+                        Map.of(),
+                        new HashMap<>(),
+                        new HashMap<>());
+
+                long hitsBeforeWholeSwap = CompleteTransformCache.stats().hits();
+                byte[] swappedWholeOut = TransformChainCache.run(
+                        wholeChain, "fixture.StandaloneDeobf", "fixture.StandaloneDeobf", input.clone());
+                check(
+                        CompleteTransformCache.stats().hits() == hitsBeforeWholeSwap,
+                        "changed mapping must not hit stale whole-chain cache");
+                var swappedWholeNode = new ClassNode();
+                new ClassReader(swappedWholeOut).accept(swappedWholeNode, 0);
+                check(
+                        "Lnamed/WarmSwapped;".equals(swappedWholeNode.fields.getFirst().desc),
+                        "expected updated whole-chain mapping Lnamed/WarmSwapped; instead of "
+                                + swappedWholeNode.fields.getFirst().desc);
+
+                long replaysBeforeSwap = CompleteTransformCache.fastDeobfReplays();
+                byte[] swappedOut = TransformChainCache.run(
+                        chain, "fixture.StandaloneDeobf", "fixture.StandaloneDeobf", input.clone());
+                check(
+                        CompleteTransformCache.fastDeobfReplays() == replaysBeforeSwap,
+                        "changed mapping must not hit stale standalone @deobf cache");
+                byte[] swappedUnflipped = swappedOut.clone();
+                swappedUnflipped[0] ^= 1;
+                var swappedNode = new ClassNode();
+                new ClassReader(swappedUnflipped).accept(swappedNode, 0);
+                check(
+                        "Lnamed/WarmSwapped;".equals(swappedNode.fields.getFirst().desc),
+                        "expected updated mapping Lnamed/WarmSwapped; instead of "
+                                + swappedNode.fields.getFirst().desc);
+
+                // Empty mappingFingerprint (e.g. -Dcleanroomturbo.deobf=false) must bypass whole-chain caching
+                // rather than reusing stale cached mappings.
+                Object noDeobfBiMap = game.loadClass("com.google.common.collect.HashBiMap")
+                        .getMethod("create", Map.class)
+                        .invoke(null, Map.of("obf/Changed", "named/NoDeobfFlag"));
+                biMapField.set(remapper, noDeobfBiMap);
+                DeobfRuntimeHelper.onSetup(null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+                long hitsBeforeEmptyFp = CompleteTransformCache.stats().hits();
+                byte[] emptyFpOut = TransformChainCache.run(
+                        wholeChain, "fixture.StandaloneDeobf", "fixture.StandaloneDeobf", input.clone());
+                check(
+                        CompleteTransformCache.stats().hits() == hitsBeforeEmptyFp,
+                        "empty mappingFingerprint must bypass whole-chain deobf cache");
+                var emptyFpNode = new ClassNode();
+                new ClassReader(emptyFpOut).accept(emptyFpNode, 0);
+                check(
+                        "Lnamed/NoDeobfFlag;".equals(emptyFpNode.fields.getFirst().desc),
+                        "expected live mapping Lnamed/NoDeobfFlag; when mappingFingerprint is empty, got "
+                                + emptyFpNode.fields.getFirst().desc);
             }
         } finally {
+            noopCalls.setInt(null, prevNoopCalls);
             mutatorCalls.setInt(null, prevCalls);
             biMapField.set(remapper, oldBiMap);
             DeobfRuntimeHelper.onSetup(null, Map.of(), Map.of(), Map.of(), Map.of(), Map.of());

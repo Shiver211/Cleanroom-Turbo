@@ -26,6 +26,8 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
@@ -683,6 +685,8 @@ class Batch1OptimizationTest implements Opcodes {
         Path stone = Files.writeString(texturesDir.resolve("stone.png"), "png");
         Path mixed = Files.writeString(texturesDir.resolve("MixedCase.png"), "png");
         Path outside = Files.writeString(tempDir.resolve("outside.txt"), "secret");
+        // Backdate directory mtime so the snapshot enters FOLDER_DIR_CACHE cleanly instead of racy-mtime fallback.
+        Files.setLastModifiedTime(texturesDir, FileTime.from(Instant.now().minusSeconds(5)));
 
         assertTrue(ResourcePackRuntimeHelper.validateFolderPath(stone.toFile(), "assets/modid/textures/stone.png"));
         // Repeated lookup hits directory cache cleanly.
@@ -700,6 +704,28 @@ class Batch1OptimizationTest implements Opcodes {
             // Wrong directory casing must also be rejected.
             assertFalse(ResourcePackRuntimeHelper.validateFolderPath(
                     new File(tempDir.toFile(), "assets/MODID/textures/stone.png"), "assets/MODID/textures/stone.png"));
+
+            // Case-only rename in an ALREADY CACHED directory (stone.png -> Stone.png) must invalidate cache.
+            Path renamedStone = texturesDir.resolve("Stone.png");
+            assertTrue(stone.toFile().renameTo(renamedStone.toFile()));
+            assertFalse(
+                    ResourcePackRuntimeHelper.validateFolderPath(stone.toFile(), "assets/modid/textures/stone.png"),
+                    "Cached directory must reject old spelling after case-only rename");
+            assertTrue(ResourcePackRuntimeHelper.validateFolderPath(
+                    renamedStone.toFile(), "assets/modid/textures/Stone.png"));
+
+            // Immediate case-only rename inside a brand-new (racy-mtime) directory must also reject old spelling.
+            Path freshDir = Files.createDirectories(tempDir.resolve("assets/modid/fresh"));
+            Path freshLower = Files.writeString(freshDir.resolve("brick.png"), "png");
+            assertTrue(
+                    ResourcePackRuntimeHelper.validateFolderPath(freshLower.toFile(), "assets/modid/fresh/brick.png"));
+            Path freshUpper = freshDir.resolve("Brick.png");
+            assertTrue(freshLower.toFile().renameTo(freshUpper.toFile()));
+            assertFalse(
+                    ResourcePackRuntimeHelper.validateFolderPath(freshLower.toFile(), "assets/modid/fresh/brick.png"),
+                    "Fresh directory must reject old spelling after immediate case-only rename");
+            assertTrue(
+                    ResourcePackRuntimeHelper.validateFolderPath(freshUpper.toFile(), "assets/modid/fresh/Brick.png"));
         }
 
         // Path traversal must fall back and be rejected identically to vanilla validatePath.

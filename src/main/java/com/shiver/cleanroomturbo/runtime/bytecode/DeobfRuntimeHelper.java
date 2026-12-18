@@ -1,16 +1,19 @@
 package com.shiver.cleanroomturbo.runtime.bytecode;
 
 import com.shiver.cleanroomturbo.agent.TurboConfig;
+import com.shiver.cleanroomturbo.runtime.cache.FastHash;
+import com.shiver.cleanroomturbo.runtime.cache.Sha256;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
@@ -40,10 +43,10 @@ public final class DeobfRuntimeHelper {
             new ConcurrentHashMap<>(8192);
     private static final ThreadLocal<byte[]> CURRENT_RAW_INPUT = new ThreadLocal<>();
     private static final ThreadLocal<DeobfTrace> ACTIVE_DEOBF_TRACE = new ThreadLocal<>();
-    private static final AtomicInteger SETUP_EPOCH = new AtomicInteger();
+    private static volatile String mappingFingerprint = "";
 
-    public static int setupEpoch() {
-        return SETUP_EPOCH.get();
+    public static String mappingFingerprint() {
+        return mappingFingerprint;
     }
 
     public static final class DeobfTrace {
@@ -125,7 +128,7 @@ public final class DeobfRuntimeHelper {
             Map<String, Map<String, String>> mergedMethods,
             Map<String, Map<String, String>> mergedFields) {
         initialized = false;
-        SETUP_EPOCH.incrementAndGet();
+        mappingFingerprint = "";
         HAS_MAPPING_CACHE.clear();
         STATIC_FIELD_DESC_CACHE.clear();
         SUPER_HEADER_CACHE.clear();
@@ -157,6 +160,7 @@ public final class DeobfRuntimeHelper {
         collectChangedMemberNames(rawFields, ':', changedMembers);
         collectChangedMemberNames(rawMethods, '(', changedMembers);
         changedMemberSet = ClassFileScanner.Utf8ByteSet.fromStrings(changedMembers);
+        mappingFingerprint = computeMappingFingerprint(classNameBiMap, rawFields, rawMethods);
 
         rawMethodMaps = rawMethods;
         rawFieldMaps = rawFields;
@@ -238,6 +242,92 @@ public final class DeobfRuntimeHelper {
                     out.add(obfName);
                 }
             }
+        }
+    }
+
+    /**
+     * Computes a deterministic, iteration-order-independent fingerprint over the active class, field,
+     * and method mappings so persistent {@code @deobf} cache entries invalidate whenever mappings change
+     * across launches or re-initializations.
+     */
+    private static String computeMappingFingerprint(
+            Map<String, String> classNameBiMap, Map<?, ?> rawFields, Map<?, ?> rawMethods) {
+        MappingAccumulator acc = new MappingAccumulator();
+        long classCount = 0L;
+        for (Map.Entry<String, String> e : classNameBiMap.entrySet()) {
+            acc.add((byte) 'C', "", e.getKey(), e.getValue());
+            classCount++;
+        }
+        long fieldCount = accumulateMemberMap(acc, (byte) 'F', rawFields);
+        long methodCount = accumulateMemberMap(acc, (byte) 'M', rawMethods);
+        return acc.finish(classCount, fieldCount, methodCount);
+    }
+
+    private static long accumulateMemberMap(MappingAccumulator acc, byte tag, Map<?, ?> rawMaps) {
+        if (rawMaps == null || rawMaps.isEmpty()) {
+            return 0L;
+        }
+        long count = 0L;
+        for (Map.Entry<?, ?> ownerEntry : rawMaps.entrySet()) {
+            if (!(ownerEntry.getValue() instanceof Map<?, ?> inner)) {
+                continue;
+            }
+            String owner =
+                    ownerEntry.getKey() == null ? "" : ownerEntry.getKey().toString();
+            for (Map.Entry<?, ?> memberEntry : inner.entrySet()) {
+                String key =
+                        memberEntry.getKey() == null ? "" : memberEntry.getKey().toString();
+                String val = memberEntry.getValue() == null
+                        ? ""
+                        : memberEntry.getValue().toString();
+                acc.add(tag, owner, key, val);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static final class MappingAccumulator {
+        private long sumHi;
+        private long sumLo;
+        private long xorHi;
+        private long xorLo;
+
+        void add(byte tag, String owner, String key, String value) {
+            String o = owner == null ? "" : owner;
+            String k = key == null ? "" : key;
+            String v = value == null ? "" : value;
+            byte[] ob = o.getBytes(StandardCharsets.UTF_8);
+            byte[] kb = k.getBytes(StandardCharsets.UTF_8);
+            byte[] vb = v.getBytes(StandardCharsets.UTF_8);
+            byte[] buf = new byte[1 + 12 + ob.length + kb.length + vb.length];
+            ByteBuffer bb = ByteBuffer.wrap(buf);
+            bb.put(tag);
+            bb.putInt(ob.length);
+            bb.put(ob);
+            bb.putInt(kb.length);
+            bb.put(kb);
+            bb.putInt(vb.length);
+            bb.put(vb);
+            long hi = FastHash.hashHi(buf);
+            long lo = FastHash.hashLo(buf);
+            sumHi += hi;
+            sumLo += lo;
+            xorHi ^= hi;
+            xorLo ^= lo;
+        }
+
+        String finish(long classCount, long fieldCount, long methodCount) {
+            byte[] summary = ByteBuffer.allocate(7 * Long.BYTES)
+                    .putLong(sumHi)
+                    .putLong(sumLo)
+                    .putLong(xorHi)
+                    .putLong(xorLo)
+                    .putLong(classCount)
+                    .putLong(fieldCount)
+                    .putLong(methodCount)
+                    .array();
+            return Sha256.of(summary).substring(0, 32);
         }
     }
 

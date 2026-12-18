@@ -31,6 +31,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -575,6 +576,33 @@ public class ArchiveResourceIndexTest implements Opcodes {
                 assertNotNull(afterRelease.signers);
                 assertTrue(afterRelease.signers.length > 0);
                 assertEquals(1, index.classCacheStats().reads());
+
+                // Stress concurrent releasePreloadedClasses() against resolveForFindClass() to ensure
+                // bytes and signers are always snapshotted atomically without dropping CodeSigner[].
+                var stop = new AtomicBoolean(false);
+                Thread releaser = new Thread(() -> {
+                    while (!stop.get()) {
+                        ArchiveResourceIndex.releasePreloadedClasses();
+                        Thread.yield();
+                    }
+                });
+                releaser.start();
+                try {
+                    for (int i = 0; i < 150; i++) {
+                        index.preloadSignedArchives(16L << 20);
+                        var raced = ArchiveResourceIndex.resolveForFindClass(
+                                loader, "demo/Good.class", "demo.Good", true, null);
+                        assertNotNull(raced);
+                        assertEquals("good-bytes", text(raced.bytes));
+                        assertNotNull(
+                                raced.signers,
+                                "Concurrent releasePreloadedClasses() must never strip signers at iteration " + i);
+                        assertTrue(raced.signers.length > 0);
+                    }
+                } finally {
+                    stop.set(true);
+                    releaser.join(5000);
+                }
             } finally {
                 index.close();
             }
