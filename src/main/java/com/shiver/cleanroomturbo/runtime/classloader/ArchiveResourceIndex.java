@@ -643,7 +643,17 @@ public final class ArchiveResourceIndex {
         }
         long started = System.nanoTime();
         if (signedToWarm.size() > 1) {
-            signedToWarm.sort((a, b) -> Long.compare(b.file.length(), a.file.length()));
+            record SizedJar(JarSource source, long size) {}
+            SizedJar[] sized = new SizedJar[signedToWarm.size()];
+            for (int i = 0; i < sized.length; i++) {
+                JarSource s = signedToWarm.get(i);
+                sized[i] = new SizedJar(s, s.file.length());
+            }
+            Arrays.sort(sized, (a, b) -> Long.compare(b.size, a.size));
+            signedToWarm.clear();
+            for (SizedJar sj : sized) {
+                signedToWarm.add(sj.source);
+            }
         }
         int threads = Math.min(
                 signedToWarm.size(),

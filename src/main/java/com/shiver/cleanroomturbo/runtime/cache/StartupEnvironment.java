@@ -9,8 +9,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -19,6 +21,10 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Fingerprints mod JARs and tracked settings under {@code config/} for both transform caches.
@@ -32,23 +38,42 @@ final class StartupEnvironment {
     private static final Set<String> IGNORED_DIRECTORIES =
             Set.of("cache", "caches", "logs", "backup", "backups", "screenshots", ".git");
 
+    private record SizedMod(String key, Path file, long size) {}
+
+    private record TrackedConfig(Path file, String relativePath, BasicFileAttributes attrs) {}
+
     private StartupEnvironment() {}
 
     static CompletableFuture<String> collect(ArchiveFingerprints fingerprints) {
         var modValues = new TreeMap<String, CompletableFuture<String>>();
         try {
+            List<SizedMod> mods = new ArrayList<>(512);
             for (String directory : new String[] {"mods", "mods/1.12.2", "mods/submods"}) {
                 Path path = Path.of(directory);
                 if (!Files.isDirectory(path)) {
                     continue;
                 }
                 try (var files = Files.list(path)) {
-                    for (Path file : files.filter(
-                                    p -> Files.isRegularFile(p) && p.toString().endsWith(".jar"))
-                            .toList()) {
-                        modValues.put(normalizeKey(file), fingerprints.hash(file));
+                    for (Path file : files.toList()) {
+                        if (!file.toString().endsWith(".jar")) {
+                            continue;
+                        }
+                        BasicFileAttributes attrs;
+                        try {
+                            attrs = Files.readAttributes(file, BasicFileAttributes.class);
+                        } catch (IOException ignored) {
+                            continue;
+                        }
+                        if (attrs.isRegularFile()) {
+                            mods.add(new SizedMod(normalizeKey(file), file, attrs.size()));
+                        }
                     }
                 }
+            }
+            // Submit largest JARs first (LPT) so huge archives start hashing immediately across workers.
+            mods.sort((a, b) -> Long.compare(b.size, a.size));
+            for (SizedMod mod : mods) {
+                modValues.put(mod.key, fingerprints.hash(mod.file));
             }
         } catch (Exception e) {
             TurboConfig.warn("Startup environment fingerprint unavailable; keeping live transformation", e);
@@ -103,8 +128,8 @@ final class StartupEnvironment {
         if (!Files.isDirectory(configRoot)) {
             return Collections.emptyMap();
         }
-        var result = new TreeMap<String, String>();
-        boolean[] failed = {false};
+        List<TrackedConfig> tracked = new ArrayList<>(256);
+        boolean[] walkFailed = {false};
         try {
             Files.walkFileTree(
                     configRoot, EnumSet.noneOf(FileVisitOption.class), MAX_CONFIG_DEPTH, new SimpleFileVisitor<>() {
@@ -130,12 +155,7 @@ final class StartupEnvironment {
                             if (!isTrackedConfig(rel, attrs.size())) {
                                 return FileVisitResult.CONTINUE;
                             }
-                            String hash = hashStable(file, rel, attrs);
-                            if (hash == null) {
-                                failed[0] = true;
-                                return FileVisitResult.TERMINATE;
-                            }
-                            result.put(rel, hash);
+                            tracked.add(new TrackedConfig(file, rel, attrs));
                             return FileVisitResult.CONTINUE;
                         }
 
@@ -144,7 +164,7 @@ final class StartupEnvironment {
                             String rel = "config/" + normalizeKey(configRoot.relativize(file));
                             if (isTrackedConfigName(rel)) {
                                 TurboConfig.debugLog("Could not read tracked config " + rel + ": " + exc);
-                                failed[0] = true;
+                                walkFailed[0] = true;
                                 return FileVisitResult.TERMINATE;
                             }
                             return FileVisitResult.CONTINUE;
@@ -154,7 +174,65 @@ final class StartupEnvironment {
             TurboConfig.warn("Config directory fingerprint unavailable; keeping live transformation", e);
             return null;
         }
-        return failed[0] ? null : result;
+        if (walkFailed[0]) {
+            return null;
+        }
+        if (tracked.isEmpty()) {
+            return Collections.emptyMap();
+        }
+
+        int threads = Math.min(4, Math.max(1, Runtime.getRuntime().availableProcessors() / 4));
+        if (threads <= 1 || tracked.size() < 16) {
+            var result = new TreeMap<String, String>();
+            for (TrackedConfig cfg : tracked) {
+                String hash = hashStable(cfg.file, cfg.relativePath, cfg.attrs);
+                if (hash == null) {
+                    return null;
+                }
+                result.put(cfg.relativePath, hash);
+            }
+            return result;
+        }
+
+        var parallel = new ConcurrentHashMap<String, String>(tracked.size() * 2);
+        var failed = new AtomicBoolean(false);
+        try (var pool = Executors.newFixedThreadPool(
+                threads,
+                Thread.ofPlatform()
+                        .daemon()
+                        .name("CleanroomTurbo-config-hash-worker-", 0)
+                        .factory())) {
+            int chunkSize = (tracked.size() + threads - 1) / threads;
+            List<Future<?>> futures = new ArrayList<>(threads);
+            for (int start = 0; start < tracked.size(); start += chunkSize) {
+                int from = start;
+                int to = Math.min(tracked.size(), start + chunkSize);
+                futures.add(pool.submit(() -> {
+                    for (int i = from; i < to; i++) {
+                        if (failed.get()) {
+                            return;
+                        }
+                        TrackedConfig cfg = tracked.get(i);
+                        String hash = hashStable(cfg.file, cfg.relativePath, cfg.attrs);
+                        if (hash == null) {
+                            failed.set(true);
+                            return;
+                        }
+                        parallel.put(cfg.relativePath, hash);
+                    }
+                }));
+            }
+            for (Future<?> f : futures) {
+                f.get();
+            }
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            TurboConfig.warn("Config directory fingerprint unavailable; keeping live transformation", e);
+            return null;
+        }
+        return failed.get() ? null : new TreeMap<>(parallel);
     }
 
     static boolean isTrackedConfig(String relativePath, long sizeBytes) {

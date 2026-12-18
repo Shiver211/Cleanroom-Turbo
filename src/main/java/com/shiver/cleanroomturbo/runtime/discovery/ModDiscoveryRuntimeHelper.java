@@ -192,10 +192,7 @@ public final class ModDiscoveryRuntimeHelper {
         String fingerprint = String.join("|", new TreeSet<>(descriptors));
         var old = DiscoveryDiskCache.load(cacheFile, fingerprint);
         var scanner = new EarlyScanner(descriptorPatterns(descriptors), disableMeta, cacheFile != null, old);
-        List<File> orderedFiles = new ArrayList<>(files);
-        if (orderedFiles.size() > 1) {
-            orderedFiles.sort((a, b) -> Long.compare(b.length(), a.length()));
-        }
+        List<File> orderedFiles = sortBySizeDescending(files);
         List<Scanned> results = new ArrayList<>(orderedFiles.size());
         int threads = Math.min(orderedFiles.size(), TurboConfig.getDiscovererThreads());
         if (threads <= 1) {
@@ -514,6 +511,26 @@ public final class ModDiscoveryRuntimeHelper {
         return new ArrayList<>(files);
     }
 
+    private record SizedFile(File file, long size) {}
+
+    private static List<File> sortBySizeDescending(List<File> files) {
+        int n = files.size();
+        if (n <= 1) {
+            return new ArrayList<>(files);
+        }
+        SizedFile[] sized = new SizedFile[n];
+        for (int i = 0; i < n; i++) {
+            File f = files.get(i);
+            sized[i] = new SizedFile(f, f.length());
+        }
+        Arrays.sort(sized, (a, b) -> Long.compare(b.size, a.size));
+        List<File> ordered = new ArrayList<>(n);
+        for (SizedFile sf : sized) {
+            ordered.add(sf.file);
+        }
+        return ordered;
+    }
+
     private static boolean isArchiveFile(File file) {
         if (file == null || !file.isFile()) {
             return false;
@@ -562,9 +579,7 @@ public final class ModDiscoveryRuntimeHelper {
         if (jarFiles.isEmpty()) {
             return;
         }
-        if (jarFiles.size() > 1) {
-            jarFiles.sort((a, b) -> Long.compare(b.length(), a.length()));
-        }
+        jarFiles = sortBySizeDescending(jarFiles);
 
         var store = RuntimeDiskCaches.discovery();
         var cache = store != null && DiscoveryClassCache.supports(candidateReader) ? store : null;

@@ -18,12 +18,13 @@ import java.util.concurrent.TimeUnit;
 public final class ArchiveFingerprints implements AutoCloseable {
     private record Fingerprint(BasicFileAttributes attributes, String hash) {}
 
+    private static final int WORKER_THREADS =
+            Math.min(8, Math.max(2, Runtime.getRuntime().availableProcessors() / 2));
+
     private final ConcurrentHashMap<Path, CompletableFuture<Fingerprint>> hashes = new ConcurrentHashMap<>();
-    private final ExecutorService worker = Executors.newFixedThreadPool(2, r -> {
-        var t = new Thread(r, "CleanroomTurbo-archive-hash");
-        t.setDaemon(true);
-        return t;
-    });
+    private final ExecutorService worker = Executors.newFixedThreadPool(
+            WORKER_THREADS,
+            Thread.ofPlatform().daemon().name("CleanroomTurbo-archive-hash-", 0).factory());
     // Agent and library hashes must not queue behind a whole mod directory.
     private final ExecutorService priority = Executors.newSingleThreadExecutor(r -> {
         var t = new Thread(r, "CleanroomTurbo-library-hash");

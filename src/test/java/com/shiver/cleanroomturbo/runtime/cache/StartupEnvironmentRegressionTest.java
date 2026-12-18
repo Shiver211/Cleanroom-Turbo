@@ -9,11 +9,13 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 import java.io.DataInputStream;
 import java.io.File;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -190,6 +192,72 @@ class StartupEnvironmentRegressionTest {
         Files.writeString(addedProp, "patch=true\n");
         String afterAdd = launch(dir, "after-add");
         assertNotEquals(afterJson, afterAdd);
+    }
+
+    @Test
+    void parallelConfigScanMatchesDeterministicHashes(@TempDir Path dir) throws Exception {
+        Path configDir = Files.createDirectories(dir.resolve("config"));
+        for (int i = 0; i < 32; i++) {
+            Files.writeString(configDir.resolve("mod_" + i + ".cfg"), "enabled=" + (i % 2 == 0) + "\nvalue=" + i);
+        }
+        var first = StartupEnvironment.scanConfigs(configDir);
+        var second = StartupEnvironment.scanConfigs(configDir);
+        assertNotNull(first);
+        assertEquals(32, first.size());
+        assertEquals(first, second);
+        // Verify sorted TreeMap ordering and content sensitivity.
+        Files.writeString(configDir.resolve("mod_17.cfg"), "enabled=false\nvalue=999");
+        var mutated = StartupEnvironment.scanConfigs(configDir);
+        assertNotNull(mutated);
+        assertNotEquals(first.get("config/mod_17.cfg"), mutated.get("config/mod_17.cfg"));
+        assertEquals(first.get("config/mod_0.cfg"), mutated.get("config/mod_0.cfg"));
+    }
+
+    @Test
+    void linkedModsDirectoryInvalidatesEnvironmentAcrossJvms(@TempDir Path dir) throws Exception {
+        Path realMods = Files.createDirectories(dir.resolve("real-mods"));
+        Path instanceDir = Files.createDirectories(dir.resolve("instance"));
+        Path modsLink = instanceDir.resolve("mods");
+        createDirectoryLink(modsLink, realMods);
+
+        Path jar = realMods.resolve("sample.jar");
+        Files.writeString(jar, "version-one");
+        String first = launch(instanceDir, "linked-first", "miss");
+        assertFalse(first.isEmpty(), "Linked mods directory should produce a valid environment fingerprint");
+
+        // Unchanged JAR inside the linked mods directory must reuse both transform caches.
+        assertEquals(first, launch(instanceDir, "linked-same", "hit"));
+
+        // Replacing the JAR inside the linked mods directory must invalidate both transform caches across JVMs.
+        Files.writeString(jar, "version-two");
+        String second = launch(instanceDir, "linked-second", "miss");
+        assertFalse(second.isEmpty());
+        assertNotEquals(
+                first,
+                second,
+                "Updating a JAR inside a symlinked/junctioned mods directory must invalidate StartupEnvironment");
+    }
+
+    private static void createDirectoryLink(Path link, Path target) throws Exception {
+        try {
+            Files.createSymbolicLink(link, target);
+        } catch (UnsupportedOperationException | IOException e) {
+            if (!System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win")) {
+                throw e;
+            }
+            // Fall back to an NTFS directory junction when Windows Developer Mode / admin symlink privilege is absent.
+            var process = new ProcessBuilder(
+                            "cmd",
+                            "/c",
+                            "mklink",
+                            "/J",
+                            link.toAbsolutePath().toString(),
+                            target.toAbsolutePath().toString())
+                    .redirectErrorStream(true)
+                    .start();
+            String out = new String(process.getInputStream().readAllBytes());
+            assertEquals(0, process.waitFor(), "mklink /J failed: " + out);
+        }
     }
 
     private static String launch(Path dir, String phase, String... args) throws Exception {
