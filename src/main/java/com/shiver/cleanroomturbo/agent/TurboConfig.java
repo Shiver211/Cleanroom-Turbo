@@ -37,6 +37,7 @@ public final class TurboConfig {
     private static volatile boolean eventbus = getBoolProp("cleanroomturbo.eventbus", true);
     private static volatile boolean registry = getBoolProp("cleanroomturbo.registry", true);
     private static volatile boolean resources = getBoolProp("cleanroomturbo.resources", true);
+    private static volatile boolean configSave = getBoolProp("cleanroomturbo.configSave", true);
     private static volatile String cacheDir = System.getProperty("cleanroomturbo.cacheDir", "cache/cleanroom-turbo");
     private static volatile int discovererThreads = getIntProp(
             "cleanroomturbo.discovererThreads",
@@ -107,6 +108,9 @@ public final class TurboConfig {
         }
         if (parsed.containsKey("resources")) {
             resources = Boolean.parseBoolean(parsed.get("resources"));
+        }
+        if (parsed.containsKey("configSave")) {
+            configSave = Boolean.parseBoolean(parsed.get("configSave"));
         }
         if (parsed.containsKey("discovererThreads")) {
             try {
@@ -319,6 +323,10 @@ public final class TurboConfig {
 
     public static boolean isResourcesEnabled() {
         return resources;
+    }
+
+    public static boolean isConfigSaveEnabled() {
+        return configSave;
     }
 
     public static int getDiscovererThreads() {

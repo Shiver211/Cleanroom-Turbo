@@ -4,6 +4,7 @@ import com.shiver.cleanroomturbo.patch.ClassPatcher;
 import com.shiver.cleanroomturbo.patch.classloader.ActualClassLoaderPatcher;
 import com.shiver.cleanroomturbo.patch.classloader.FoundationBytecodeProviderPatcher;
 import com.shiver.cleanroomturbo.patch.discovery.ModDiscoveryPatcher;
+import com.shiver.cleanroomturbo.patch.forge.ConfigurationPatcher;
 import com.shiver.cleanroomturbo.patch.forge.EventBusPatcher;
 import com.shiver.cleanroomturbo.patch.forge.ForgeRegistryPatcher;
 import com.shiver.cleanroomturbo.patch.forge.LoadContextPatcher;
@@ -63,6 +64,7 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
             new FmlTransformerPatcher.SubscriptionPatcher(),
             new ModDiscoveryPatcher.CleanroomDiscovererPatcher(),
             new ModDiscoveryPatcher.JarDiscovererPatcher(),
+            new ConfigurationPatcher(),
             new EventBusPatcher(),
             new LoadContextPatcher.LoadControllerPatcher(),
             new LoadContextPatcher.LoaderPatcher(),

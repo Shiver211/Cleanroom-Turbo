@@ -189,9 +189,8 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
 
     private static boolean patchGetClassBytes(MethodNode mn, boolean recordNegative) {
         InsnList prefix = new InsnList();
-        LabelNode fallback = new LabelNode();
 
-        // byte[] fast = ArchiveResourceIndex.getClassBytesFromIndex(this, name, this.resourceCache, negCache);
+        // byte[] fast = ArchiveResourceIndex.getClassBytesOrNotFound(this, name, this.resourceCache, negCache);
         prefix.add(new VarInsnNode(ALOAD, 0));
         prefix.add(new VarInsnNode(ALOAD, 1));
         prefix.add(new VarInsnNode(ALOAD, 0));
@@ -205,9 +204,19 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         prefix.add(new MethodInsnNode(
                 INVOKESTATIC,
                 INDEX_CLASS,
-                "getClassBytesFromIndex",
+                "getClassBytesOrNotFound",
                 "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/util/Map;Ljava/util/Set;)[B",
                 false));
+        // If definite miss across all JARs, dirs, and fallback URLs, return null without hitting URLClassLoader.findResource
+        prefix.add(new InsnNode(DUP));
+        prefix.add(new FieldInsnNode(GETSTATIC, INDEX_CLASS, "NOT_FOUND_BYTES", "[B"));
+        LabelNode notSentinel = new LabelNode();
+        prefix.add(new JumpInsnNode(IF_ACMPNE, notSentinel));
+        prefix.add(new InsnNode(POP));
+        prefix.add(new InsnNode(ACONST_NULL));
+        prefix.add(new InsnNode(ARETURN));
+
+        prefix.add(notSentinel);
         prefix.add(new InsnNode(DUP));
         LabelNode notFound = new LabelNode();
         prefix.add(new JumpInsnNode(IFNULL, notFound));
@@ -216,32 +225,7 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         prefix.add(notFound);
         prefix.add(new InsnNode(POP));
 
-        // If negative cache already recorded miss or there are no fallback URLs, return null immediately
-        if (recordNegative) {
-            prefix.add(new VarInsnNode(ALOAD, 0));
-            prefix.add(new FieldInsnNode(GETFIELD, TARGET, "negativeResourceCache", "Ljava/util/Set;"));
-            prefix.add(new VarInsnNode(ALOAD, 1));
-            prefix.add(new MethodInsnNode(INVOKEINTERFACE, "java/util/Set", "contains", "(Ljava/lang/Object;)Z", true));
-            prefix.add(new JumpInsnNode(IFEQ, fallback));
-            prefix.add(new InsnNode(ACONST_NULL));
-            prefix.add(new InsnNode(ARETURN));
-        } else {
-            prefix.add(new VarInsnNode(ALOAD, 0));
-            prefix.add(new MethodInsnNode(
-                    INVOKESTATIC, INDEX_CLASS, "forLoader", "(Ljava/lang/ClassLoader;)L" + INDEX_CLASS + ";", false));
-            prefix.add(new InsnNode(DUP));
-            LabelNode hasIdx = new LabelNode();
-            prefix.add(new JumpInsnNode(IFNONNULL, hasIdx));
-            prefix.add(new InsnNode(POP));
-            prefix.add(new JumpInsnNode(GOTO, fallback));
-            prefix.add(hasIdx);
-            prefix.add(new MethodInsnNode(INVOKEVIRTUAL, INDEX_CLASS, "hasFallbackUrls", "()Z", false));
-            prefix.add(new JumpInsnNode(IFNE, fallback));
-            prefix.add(new InsnNode(ACONST_NULL));
-            prefix.add(new InsnNode(ARETURN));
-        }
-
-        prefix.add(fallback);
+        // Only reaches here if loader is unindexed or fallback URL failed to read directly
         mn.instructions.insert(prefix);
         return true;
     }
@@ -355,11 +339,10 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
     /**
      * Patches the resource & manifest lookup portion of {@code findClass} (lines ~212-235 in Foundation 0.19.11):
      * resolves bytes, CodeSource URL, cached Manifest and sealing status in one indexed lookup,
-     * falling back to original {@code findCodeSourceConnectionFor} ONLY when non-JAR fallback URLs exist.
+     * falling back to original {@code findCodeSourceConnectionFor} ONLY when a fallback URL actually won.
      */
     private static boolean patchFindClass(ClassNode cn, MethodNode mn) {
         MethodInsnNode findCodeSourceCall = null;
-        MethodInsnNode getFirstTransformerExceptionCall = null;
 
         for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
             if (insn instanceof MethodInsnNode min && TARGET.equals(min.owner)) {
@@ -370,13 +353,7 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
                     && TARGET.equals(fin.owner)
                     && "transformerExceptions".equals(fin.name)
                     && fin.getOpcode() == GETSTATIC) {
-                getFirstTransformerExceptionCall = null;
-                // Record exact insertion anchor before transformerExceptions check
-                AbstractInsnNode check = fin;
-                // Walk backwards slightly to find the start of the line (`GETSTATIC transformerExceptions`)
                 if (findCodeSourceCall != null) {
-                    getFirstTransformerExceptionCall = new MethodInsnNode(NOP, "", "", "", false); // marker unused
-                    // Break on first transformerExceptions after findCodeSourceCall
                     return patchFindClassSegment(cn, mn, findCodeSourceCall, fin);
                 }
             }
@@ -430,9 +407,21 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
         fastPath.add(new MethodInsnNode(
                 INVOKESTATIC,
                 INDEX_CLASS,
-                "resolveForFindClass",
+                "resolveForFindClassOrNotFound",
                 "(Ljava/lang/ClassLoader;Ljava/lang/String;Ljava/lang/String;ZLjava/util/Map;)L" + RESOLVED_CLASS + ";",
                 false));
+        fastPath.add(new InsnNode(DUP));
+        fastPath.add(new FieldInsnNode(GETSTATIC, INDEX_CLASS, "NOT_FOUND_RESOLVED", "L" + RESOLVED_CLASS + ";"));
+        LabelNode notDefiniteMiss = new LabelNode();
+        fastPath.add(new JumpInsnNode(IF_ACMPNE, notDefiniteMiss));
+        fastPath.add(new InsnNode(POP));
+        fastPath.add(new InsnNode(ACONST_NULL));
+        fastPath.add(new VarInsnNode(ASTORE, 9));
+        fastPath.add(new InsnNode(ACONST_NULL));
+        fastPath.add(new VarInsnNode(ASTORE, 10));
+        fastPath.add(new JumpInsnNode(GOTO, afterPackageLabel));
+
+        fastPath.add(notDefiniteMiss);
         fastPath.add(new InsnNode(DUP));
         LabelNode resMiss = new LabelNode();
         fastPath.add(new JumpInsnNode(IFNULL, resMiss));

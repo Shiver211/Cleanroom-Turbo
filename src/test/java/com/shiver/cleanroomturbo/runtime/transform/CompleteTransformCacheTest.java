@@ -108,6 +108,55 @@ class CompleteTransformCacheTest {
     }
 
     @Test
+    void delegatedCheckpointClearsLockAndExcludesReentrantTransformer() throws Throwable {
+        var fixture = new ReentrantTransformer();
+        var invoke = MethodHandles.lookup()
+                .findVirtual(ReentrantTransformer.class, "transform",
+                        MethodType.methodType(byte[].class, String.class, String.class, byte[].class))
+                .asType(MethodType.methodType(byte[].class, Object.class, String.class, String.class, byte[].class));
+        Object[] instances = {fixture};
+        var node = new TransformChainCache.Node(invoke, "", "", null, null, null, "test", true, true, false);
+        var pipeline = new TransformChainCache.Pipeline(
+                List.of(fixture), instances, instances, new TransformChainCache.Node[] {node}, "test");
+        byte[] input = {1};
+        var entry = new CompleteTransformCache.Entry(
+                "hash", 1, null, List.of(new CompleteTransformCache.Checkpoint(0, null)));
+        var hit = new CompleteTransformCache.Candidate(pipeline, null, "key", "hash", input, null, entry);
+        var delegated = new TransformChainCache.DelegatedLock(fixture, fixture, instances, new boolean[1]);
+        assertSame(input, hit.restore("A", "A", input, delegated));
+        assertTrue(delegated.reentrant()[0]);
+        assertEquals("legacy", fixture.excluded);
+        assertFalse(fixture.isSet());
+    }
+
+    static final class ReentrantTransformer {
+        boolean set = true;
+        String excluded;
+
+        public void clear() {
+            set = false;
+        }
+
+        public boolean isSet() {
+            return set;
+        }
+
+        public String getName() {
+            return "legacy";
+        }
+
+        public void addTransformerExclusion(String name) {
+            excluded = name;
+        }
+
+        byte[] transform(String name, String target, byte[] bytes) {
+            assertFalse(set);
+            set = true;
+            return bytes;
+        }
+    }
+
+    @Test
     void outputAndRepeatedCheckpointBytesAreStoredOnce() throws Exception {
         byte[] output = new byte[8192];
         byte[] middle = new byte[8192];

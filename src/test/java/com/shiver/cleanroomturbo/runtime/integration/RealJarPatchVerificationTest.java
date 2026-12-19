@@ -56,6 +56,7 @@ public class RealJarPatchVerificationTest {
         try (URLClassLoader verifyLoader = gameLibraries()) {
             verifyTarget(transformer, verifyLoader, FOUNDATION_JAR, "top/outlands/foundation/boot/ActualClassLoader");
             verifyTarget(transformer, verifyLoader, FOUNDATION_JAR, "top/outlands/foundation/TransformerDelegate");
+            verifyTarget(transformer, verifyLoader, CLEANROOM_JAR, "net/minecraftforge/common/config/Configuration");
             verifyTarget(transformer, verifyLoader, CLEANMIX_JAR, "org/spongepowered/asm/mixin/CleanroomUtil");
             verifyTarget(
                     transformer, verifyLoader, CLEANMIX_JAR, "org/spongepowered/asm/mixin/transformer/MixinProcessor");
@@ -307,9 +308,11 @@ public class RealJarPatchVerificationTest {
         }
         if (internalName.endsWith("FoundationBytecodeProvider")) {
             assertEquals(1, calls(cn, "applyTransformers", null, "enterTransform"));
-            assertEquals(1, calls(cn, "applyTransformers", null, "transformClassBytes"));
-            assertEquals(1, calls(cn, "applyTransformers", null, "addTransformerExclusion"));
+            assertEquals(1, calls(cn, "applyTransformers", null, "runDelegatedLegacy"));
             assertEquals(0, calls(cn, "applyTransformers", null, "applyForMixin"));
+        }
+        if (internalName.endsWith("Configuration")) {
+            assertEquals(1, calls(cn, "save", null, "openSaveStream"));
         }
         if (internalName.endsWith("SoundEngineFixTransformer")) {
             assertEquals(

@@ -504,6 +504,11 @@ public final class CompleteTransformCache {
         }
 
         byte[] restore(String name, String target, byte[] input) throws Throwable {
+            return restore(name, target, input, null);
+        }
+
+        byte[] restore(String name, String target, byte[] input, TransformChainCache.DelegatedLock delegated)
+                throws Throwable {
             if (entry.deobf != null) {
                 DeobfRuntimeHelper.replayCachedDeobf(
                         entry.deobf.merged, entry.deobf.internalName, entry.deobf.superName, entry.deobf.interfaces);
@@ -511,7 +516,7 @@ public final class CompleteTransformCache {
             }
             for (var checkpoint : entry.replay) {
                 byte[] bytes = checkpoint.input == null ? input : checkpoint.input;
-                TransformChainCache.replay(pipeline, checkpoint.node, name, target, bytes);
+                TransformChainCache.replay(pipeline, checkpoint.node, name, target, bytes, delegated);
                 replayed.increment();
             }
             // Decoded output can alias a checkpoint; replay isolates any potential writer.

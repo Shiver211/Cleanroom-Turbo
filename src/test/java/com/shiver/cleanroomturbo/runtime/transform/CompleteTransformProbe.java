@@ -10,6 +10,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
@@ -103,6 +104,7 @@ public final class CompleteTransformProbe implements Opcodes {
                 verifyLiveBoundary(game, raw, phase, speculative);
                 if (speculative) {
                     verifyStandaloneDeobfFallback(game, phase);
+                    verifyNestedDelegatedLockClear(game, api, raw, phase);
                 }
             }
 
@@ -144,6 +146,106 @@ public final class CompleteTransformProbe implements Opcodes {
                 System.out.println(CompleteTransformCache.stats());
             }
             RuntimeDiskCaches.close();
+        }
+    }
+
+    private static void verifyNestedDelegatedLockClear(ClassLoader game, Class<?> api, byte[] raw, String phase)
+            throws Throwable {
+        Class<?> legacyApi = game.loadClass("org.spongepowered.asm.service.ILegacyClassTransformer");
+        Class<?> handleClass = game.loadClass("org.spongepowered.asm.service.mojang.LegacyTransformerHandle");
+        Object innerNoop = game.loadClass("fixture.Noop2").getConstructor().newInstance();
+        Object innerHandle = handleClass.getConstructor(api).newInstance(innerNoop);
+        List<Object> innerChain = List.of(innerHandle);
+        TransformChainCache.awaitDelegatedPipeline(innerChain);
+
+        var lock = new NestedReEntranceLock();
+        var provider = new NestedExclusionProvider();
+        Object outer = Proxy.newProxyInstance(game, new Class<?>[] {legacyApi}, (proxy, method, args) -> {
+            if ("getName".equals(method.getName())) {
+                return "Outer";
+            }
+            if ("transformClassBytes".equals(method.getName())) {
+                lock.push().check();
+                try {
+                    TransformChainCache.runDelegatedLegacy(
+                            innerChain, lock, provider, "fixture.DelegatedInner", "fixture.DelegatedInner", raw.clone());
+                } finally {
+                    lock.pop();
+                }
+                return args[2];
+            }
+            throw new AssertionError("Unexpected method: " + method);
+        });
+        List<Object> outerChain = List.of(outer);
+
+        long hitsBefore = CompleteTransformCache.stats().hits();
+        int innerCallsBefore = counter(innerNoop);
+        lock.push().check();
+        try {
+            TransformChainCache.runDelegatedLegacy(
+                    outerChain, lock, provider, "fixture.DelegatedOuter", "fixture.DelegatedOuter", raw.clone());
+        } finally {
+            lock.pop();
+        }
+        check(provider.excluded.isEmpty(), phase + " 嵌套委托调用误排除了外层转换器: " + provider.excluded);
+        check(!lock.isSet(), phase + " 嵌套委托调用后残留重入标记");
+        if (phase.equals("warm")) {
+            check(CompleteTransformCache.stats().hits() == hitsBefore + 1, "warm 阶段嵌套委托链未命中整链缓存");
+            check(counter(innerNoop) == innerCallsBefore, "warm 阶段整链命中仍执行了内层转换器");
+        } else {
+            check(counter(innerNoop) == innerCallsBefore + 1, "cold 阶段嵌套委托链未执行内层转换器");
+            // Same-JVM warm hit right after cold store must also clear the lock cleanly.
+            long hitsWarm = CompleteTransformCache.stats().hits();
+            lock.push().check();
+            try {
+                TransformChainCache.runDelegatedLegacy(
+                        outerChain, lock, provider, "fixture.DelegatedOuter", "fixture.DelegatedOuter", raw.clone());
+            } finally {
+                lock.pop();
+            }
+            check(provider.excluded.isEmpty(), "同进程二次嵌套热命中误排除了外层转换器: " + provider.excluded);
+            check(!lock.isSet(), "同进程二次嵌套热命中残留重入标记");
+            check(CompleteTransformCache.stats().hits() == hitsWarm + 1, "同进程二次嵌套未命中整链缓存");
+            check(counter(innerNoop) == innerCallsBefore + 1, "同进程二次嵌套热命中仍执行了内层转换器");
+        }
+    }
+
+    public static final class NestedReEntranceLock {
+        private int depth;
+        private boolean set;
+
+        public NestedReEntranceLock push() {
+            depth++;
+            return this;
+        }
+
+        public NestedReEntranceLock pop() {
+            depth--;
+            return this;
+        }
+
+        public NestedReEntranceLock check() {
+            if (depth >= 2) {
+                set = true;
+            }
+            return this;
+        }
+
+        public NestedReEntranceLock clear() {
+            set = false;
+            return this;
+        }
+
+        public boolean isSet() {
+            return set;
+        }
+    }
+
+    public static final class NestedExclusionProvider {
+        final List<String> excluded = new ArrayList<>();
+
+        public void addTransformerExclusion(String name) {
+            excluded.add(name);
         }
     }
 

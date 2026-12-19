@@ -1078,7 +1078,29 @@ public final class ArchiveResourceIndex {
         return urls;
     }
 
-    public static ResolvedClassBytes resolveForFindClass(
+    public static final byte[] NOT_FOUND_BYTES = new byte[0];
+    public static final ResolvedClassBytes NOT_FOUND_RESOLVED =
+            new ResolvedClassBytes(null, null, null, null, false, null, null);
+
+    private static byte[] readUrlBytes(URL url) {
+        if (url == null) {
+            return null;
+        }
+        try {
+            URLConnection conn = url.openConnection();
+            if (conn == null) {
+                return null;
+            }
+            conn.setUseCaches(false);
+            try (InputStream in = conn.getInputStream()) {
+                return readStreamFully(in, -1);
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    public static ResolvedClassBytes resolveForFindClassOrNotFound(
             ClassLoader loader,
             String fileName,
             String untransformedName,
@@ -1092,12 +1114,38 @@ public final class ArchiveResourceIndex {
         index.ensureIndexed();
         String cleanPath = normalizeResourceName(fileName);
         if (cleanPath == null) {
-            return null;
+            return NOT_FOUND_RESOLVED;
         }
         IndexedLookup hit = index.lookupEarliest(cleanPath);
         if (hit.fallbackWon()) {
             return null;
         }
+        if (hit.dir != null || hit.jar != null) {
+            return resolveHitForFindClass(index, hit, cleanPath, untransformedName, needMetadata, resourceCache);
+        }
+        return NOT_FOUND_RESOLVED;
+    }
+
+    public static ResolvedClassBytes resolveForFindClass(
+            ClassLoader loader,
+            String fileName,
+            String untransformedName,
+            boolean needMetadata,
+            Map<String, byte[]> resourceCache)
+            throws IOException {
+        ResolvedClassBytes res =
+                resolveForFindClassOrNotFound(loader, fileName, untransformedName, needMetadata, resourceCache);
+        return res == NOT_FOUND_RESOLVED ? null : res;
+    }
+
+    private static ResolvedClassBytes resolveHitForFindClass(
+            ArchiveResourceIndex index,
+            IndexedLookup hit,
+            String cleanPath,
+            String untransformedName,
+            boolean needMetadata,
+            Map<String, byte[]> resourceCache)
+            throws IOException {
         if (hit.dir != null) {
             File f = new File(hit.dir.dir, cleanPath);
             byte[] cached = resourceCache != null ? resourceCache.get(untransformedName) : null;
@@ -1219,18 +1267,31 @@ public final class ArchiveResourceIndex {
     public static byte[] getClassBytesFromIndex(
             ClassLoader loader, String className, Map<String, byte[]> resourceCache, Set<String> negativeResourceCache)
             throws IOException {
-        return getClassBytesFromIndex(loader, className, resourceCache, negativeResourceCache, true);
+        byte[] result = getClassBytesInternal(loader, className, resourceCache, negativeResourceCache, true, false);
+        return result == NOT_FOUND_BYTES ? null : result;
     }
 
-    private static byte[] getClassBytesFromIndex(
+    /**
+     * Variant of {@link #getClassBytesFromIndex} that distinguishes a definite current-lookup miss across all
+     * indexed JARs, directories and fallback URLs ({@link #NOT_FOUND_BYTES}) from an unindexed loader ({@code null}),
+     * avoiding redundant {@code URLClassLoader.findResource} linear scans and {@code URLClassPath$Loader} NPEs.
+     */
+    public static byte[] getClassBytesOrNotFound(
+            ClassLoader loader, String className, Map<String, byte[]> resourceCache, Set<String> negativeResourceCache)
+            throws IOException {
+        return getClassBytesInternal(loader, className, resourceCache, negativeResourceCache, true, true);
+    }
+
+    private static byte[] getClassBytesInternal(
             ClassLoader loader,
             String className,
             Map<String, byte[]> resourceCache,
             Set<String> negativeResourceCache,
-            boolean allowReservedFallback)
+            boolean allowReservedFallback,
+            boolean readFallbackDirectly)
             throws IOException {
         if (negativeResourceCache != null && negativeResourceCache.contains(className)) {
-            return null;
+            return NOT_FOUND_BYTES;
         }
         if (resourceCache != null) {
             byte[] cached = resourceCache.get(className);
@@ -1239,9 +1300,9 @@ public final class ArchiveResourceIndex {
             }
         }
         if (allowReservedFallback && isWindowsReservedSimpleName(className)) {
-            byte[] suffixed =
-                    getClassBytesFromIndex(loader, className + "_", resourceCache, negativeResourceCache, false);
-            if (suffixed != null) {
+            byte[] suffixed = getClassBytesInternal(
+                    loader, className + "_", resourceCache, negativeResourceCache, false, readFallbackDirectly);
+            if (suffixed != null && suffixed != NOT_FOUND_BYTES) {
                 if (resourceCache != null) {
                     resourceCache.put(className, suffixed);
                 }
@@ -1256,6 +1317,16 @@ public final class ArchiveResourceIndex {
         String resourcePath = className.replace('.', '/') + ".class";
         IndexedLookup hit = index.lookupEarliest(resourcePath);
         if (hit.fallbackWon()) {
+            if (!readFallbackDirectly) {
+                return null;
+            }
+            byte[] data = readUrlBytes(hit.fallbackHit);
+            if (data != null) {
+                if (resourceCache != null) {
+                    resourceCache.put(className, data);
+                }
+                return data;
+            }
             return null;
         }
         if (hit.dir != null) {
@@ -1275,7 +1346,7 @@ public final class ArchiveResourceIndex {
         if (index.fallbackSources.length == 0 && negativeResourceCache != null) {
             negativeResourceCache.add(className);
         }
-        return null;
+        return NOT_FOUND_BYTES;
     }
 
     private IndexedLookup lookupEarliest(String cleanPath) {

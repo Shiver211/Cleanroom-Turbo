@@ -130,7 +130,7 @@ public final class TransformChainCache {
                     false);
         }
 
-        Node withDelegatedInvoke(MethodHandle legacyInvoke, boolean directLegacy) {
+        Node withDelegatedInvoke(MethodHandle legacyInvoke) {
             return new Node(
                     legacyInvoke,
                     implementation,
@@ -141,8 +141,8 @@ public final class TransformChainCache {
                     logicalName,
                     eligible,
                     replay,
-                    allowedChanges && !directLegacy,
-                    directLegacy);
+                    false,
+                    true);
         }
 
         // Only direct, fingerprint-checked Forge implementations read their checkpoint without retaining it.
@@ -290,13 +290,87 @@ public final class TransformChainCache {
 
     private record Pending(List<?> source, Object[] instances, CompletableFuture<Pipeline> ready) {}
 
+    record DelegatedLock(Object lock, Object provider, Object[] handles, boolean[] reentrant) {}
+
     private static volatile Pending previous;
+    private static volatile Pending previousDelegated;
     private static final ThreadLocal<Boolean> buildingPipeline = ThreadLocal.withInitial(() -> false);
 
     private static final MethodType INVOKE =
             MethodType.methodType(byte[].class, Object.class, String.class, String.class, byte[].class);
     private static final MethodType RULES_MT =
             MethodType.methodType(TransformSnapshotCache.RuleState[].class, Object.class, String.class);
+    private static final MethodType GET_OBJ = MethodType.methodType(Object.class, Object.class);
+    private static final MethodType VOID_OBJ = MethodType.methodType(void.class, Object.class);
+    private static final MethodType BOOL_OBJ = MethodType.methodType(boolean.class, Object.class);
+    private static final MethodType STR_OBJ = MethodType.methodType(String.class, Object.class);
+    private static final MethodType VOID_OBJ_STR = MethodType.methodType(void.class, Object.class, String.class);
+
+    private static final ClassValue<MethodHandle> LEGACY_UNWRAPPERS = new ClassValue<>() {
+        @Override
+        protected MethodHandle computeValue(Class<?> type) {
+            if (!"org.spongepowered.asm.service.mojang.LegacyTransformerHandle".equals(type.getName())) {
+                return null;
+            }
+            try {
+                return MethodHandles.lookup().unreflectGetter(field(type, "transformer")).asType(GET_OBJ);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    };
+
+    private static final ClassValue<MethodHandle> LOCK_CLEAR = new ClassValue<>() {
+        @Override
+        protected MethodHandle computeValue(Class<?> type) {
+            try {
+                Method m = type.getMethod("clear");
+                m.setAccessible(true);
+                return MethodHandles.lookup().unreflect(m).asType(VOID_OBJ);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    };
+
+    private static final ClassValue<MethodHandle> LOCK_IS_SET = new ClassValue<>() {
+        @Override
+        protected MethodHandle computeValue(Class<?> type) {
+            try {
+                Method m = type.getMethod("isSet");
+                m.setAccessible(true);
+                return MethodHandles.lookup().unreflect(m).asType(BOOL_OBJ);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    };
+
+    private static final ClassValue<MethodHandle> LEGACY_GET_NAME = new ClassValue<>() {
+        @Override
+        protected MethodHandle computeValue(Class<?> type) {
+            try {
+                Method m = type.getMethod("getName");
+                m.setAccessible(true);
+                return MethodHandles.lookup().unreflect(m).asType(STR_OBJ);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    };
+
+    private static final ClassValue<MethodHandle> ADD_EXCLUSION = new ClassValue<>() {
+        @Override
+        protected MethodHandle computeValue(Class<?> type) {
+            try {
+                Method m = type.getMethod("addTransformerExclusion", String.class);
+                m.setAccessible(true);
+                return MethodHandles.lookup().unreflect(m).asType(VOID_OBJ_STR);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    };
 
     private static final ClassValue<MethodHandle> INVOKERS = new ClassValue<>() {
         @Override
@@ -315,6 +389,13 @@ public final class TransformChainCache {
             } catch (ReflectiveOperationException ignored) {
                 // Fall through to ILegacyClassTransformer.
             }
+            return LEGACY_INVOKERS.get(type);
+        }
+    };
+
+    private static final ClassValue<MethodHandle> LEGACY_INVOKERS = new ClassValue<>() {
+        @Override
+        protected MethodHandle computeValue(Class<?> type) {
             try {
                 Class<?> legacyApi = Class.forName(
                         "org.spongepowered.asm.service.ILegacyClassTransformer", false, type.getClassLoader());
@@ -614,6 +695,9 @@ public final class TransformChainCache {
             if (subjects[i] == null || !subjects[i].getClass().getName().equals(nodes[i].logicalName)) {
                 return null;
             }
+            if (nodes[i].legacyDirect) {
+                identity.append("/legacy");
+            }
             identity.append('/')
                     .append(instances[i].getClass().getName())
                     .append('/')
@@ -630,6 +714,142 @@ public final class TransformChainCache {
         previous.ready.get(30, TimeUnit.SECONDS);
     }
 
+    static void awaitDelegatedPipeline(List<?> delegatedTransformers) throws Exception {
+        delegatedPipeline(delegatedTransformers, delegatedTransformers.toArray());
+        if (previousDelegated != null) {
+            previousDelegated.ready.get(30, TimeUnit.SECONDS);
+        }
+    }
+
+    private static Object[] unwrapDelegated(Object[] handles) {
+        Object[] unwrapped = new Object[handles.length];
+        for (int i = 0; i < handles.length; i++) {
+            Object h = handles[i];
+            if (h == null) {
+                continue;
+            }
+            MethodHandle getter = LEGACY_UNWRAPPERS.get(h.getClass());
+            if (getter != null) {
+                try {
+                    Object inner = getter.invokeExact(h);
+                    unwrapped[i] = inner != null ? inner : h;
+                } catch (Throwable ignored) {
+                    unwrapped[i] = h;
+                }
+            } else {
+                unwrapped[i] = h;
+            }
+        }
+        return unwrapped;
+    }
+
+    private static Pipeline delegatedPipeline(List<?> sourceList, Object[] handles) {
+        Pending old = previousDelegated;
+        if (matchesPending(old, sourceList)) {
+            return old.ready.getNow(null);
+        }
+        buildingPipeline.set(true);
+        try {
+            Object[] unwrapped = unwrapDelegated(handles);
+            var metadata = new ArrayList<CompletableFuture<Node>>(unwrapped.length);
+            for (int i = 0; i < unwrapped.length; i++) {
+                Object instance = unwrapped[i];
+                if (instance == null) {
+                    return null;
+                }
+                Class<?> type = instance.getClass();
+                CompletableFuture<Node> nodeFuture = NODES.get(type);
+                // Only an unwrapped LegacyTransformerHandle delegates to IClassTransformer.transform.
+                if (handles[i] == instance) {
+                    MethodHandle legacyInvoke = LEGACY_INVOKERS.get(type);
+                    nodeFuture = nodeFuture.thenApply(n -> n.withDelegatedInvoke(legacyInvoke));
+                }
+                metadata.add(nodeFuture);
+            }
+            var ready = CompletableFuture.allOf(metadata.toArray(CompletableFuture[]::new))
+                    .thenCombine(
+                            RuntimeDiskCaches.agentHash(),
+                            (ignored, hash) -> hash == null
+                                    ? null
+                                    : assemble(sourceList, unwrapped, metadata, hash, "delegated-v2"));
+            if (RuntimeDiskCaches.chains() != null) {
+                previousDelegated = new Pending(sourceList, handles, ready);
+            }
+            return ready.getNow(null);
+        } finally {
+            buildingPipeline.remove();
+        }
+    }
+
+    private static void clearDelegatedLock(Object lock) throws Throwable {
+        if (lock == null) {
+            return;
+        }
+        MethodHandle clear = LOCK_CLEAR.get(lock.getClass());
+        if (clear != null) {
+            clear.invokeExact(lock);
+        }
+    }
+
+    private static boolean checkAndHandleReentrant(DelegatedLock delegated, int index) throws Throwable {
+        if (delegated == null || delegated.lock == null) {
+            return false;
+        }
+        MethodHandle isSet = LOCK_IS_SET.get(delegated.lock.getClass());
+        if (isSet == null || !(boolean) isSet.invokeExact(delegated.lock)) {
+            return false;
+        }
+        delegated.reentrant[0] = true;
+        Object handle = index >= 0 && index < delegated.handles.length ? delegated.handles[index] : null;
+        if (handle != null && delegated.provider != null) {
+            MethodHandle getName = LEGACY_GET_NAME.get(handle.getClass());
+            MethodHandle addExcl = ADD_EXCLUSION.get(delegated.provider.getClass());
+            if (getName != null && addExcl != null) {
+                String excludedName = (String) getName.invokeExact(handle);
+                addExcl.invokeExact(delegated.provider, excludedName);
+            }
+        }
+        clearDelegatedLock(delegated.lock);
+        return true;
+    }
+
+    public static byte[] runDelegatedLegacy(
+            List<?> delegatedTransformers,
+            Object lock,
+            Object transformerProvider,
+            String name,
+            String target,
+            byte[] bytes)
+            throws Throwable {
+        if (bytes == null || delegatedTransformers == null || delegatedTransformers.isEmpty()) {
+            return bytes;
+        }
+        Object[] handles = delegatedTransformers.toArray();
+        if (handles.length == 0) {
+            return bytes;
+        }
+        PersistentByteCache cache = RuntimeDiskCaches.chains();
+        Pipeline pipeline = null;
+        if (cache != null && !buildingPipeline.get()) {
+            pipeline = delegatedPipeline(delegatedTransformers, handles);
+        }
+        DelegatedLock delegated = new DelegatedLock(lock, transformerProvider, handles, new boolean[1]);
+        if (pipeline == null) {
+            if (cache != null) {
+                CompleteTransformCache.recordBypass();
+            }
+            for (int i = 0; i < handles.length; i++) {
+                Object transformer = handles[i];
+                clearDelegatedLock(lock);
+                bytes = (byte[]) LEGACY_INVOKERS.get(transformer.getClass()).invokeExact(transformer, name, target, bytes);
+                checkAndHandleReentrant(delegated, i);
+            }
+            return bytes;
+        }
+        clearDelegatedLock(lock);
+        return runPipeline(pipeline, cache, name, target, bytes, delegated);
+    }
+
     public static byte[] run(List<?> transformers, String name, String target, byte[] bytes) throws Throwable {
         PersistentByteCache cache = RuntimeDiskCaches.chains();
         Pipeline pipeline = cache == null || buildingPipeline.get() ? null : pipeline(transformers);
@@ -642,13 +862,24 @@ public final class TransformChainCache {
             }
             return bytes;
         }
+        return runPipeline(pipeline, cache, name, target, bytes, null);
+    }
+
+    private static byte[] runPipeline(
+            Pipeline pipeline,
+            PersistentByteCache cache,
+            String name,
+            String target,
+            byte[] bytes,
+            DelegatedLock delegated)
+            throws Throwable {
         calls.increment();
         boolean cached = false;
         int live = 0;
         for (int start = 0; start < pipeline.nodes.length; ) {
             Region region = pipeline.plan.regions[start];
             if (region == null) {
-                bytes = invoke(pipeline, start++, name, target, bytes, null);
+                bytes = invoke(pipeline, start++, name, target, bytes, null, delegated);
                 live++;
                 continue;
             }
@@ -659,7 +890,7 @@ public final class TransformChainCache {
                     unchangedHits.increment();
                 }
                 skippedNodes.add(region.end - start - complete.replayCount());
-                bytes = complete.restore(name, target, bytes);
+                bytes = complete.restore(name, target, bytes, delegated);
                 cached = true;
                 start = region.end;
                 continue;
@@ -673,10 +904,10 @@ public final class TransformChainCache {
                         unchangedHits.increment();
                     }
                     skippedNodes.add(region.preMixin.end - region.preMixin.start - preComplete.replayCount());
-                    bytes = preComplete.restore(name, target, bytes);
+                    bytes = preComplete.restore(name, target, bytes, delegated);
                     cached = true;
                     RunResult tail = runRegionFallback(
-                            pipeline, cache, region, region.preMixin.end, region.end, null, name, target, bytes);
+                            pipeline, cache, region, region.preMixin.end, region.end, null, name, target, bytes, delegated);
                     bytes = tail.bytes;
                     live += tail.live;
                     cached |= tail.cached;
@@ -693,12 +924,13 @@ public final class TransformChainCache {
                             preComplete,
                             name,
                             target,
-                            bytes);
+                            bytes,
+                            delegated);
                     bytes = head.bytes;
                     live += head.live;
                     cached |= head.cached;
                     RunResult tail = runRegionFallback(
-                            pipeline, cache, region, region.preMixin.end, region.end, null, name, target, bytes);
+                            pipeline, cache, region, region.preMixin.end, region.end, null, name, target, bytes, delegated);
                     bytes = tail.bytes;
                     live += tail.live;
                     cached |= tail.cached;
@@ -706,8 +938,8 @@ public final class TransformChainCache {
                     continue;
                 }
             }
-            RunResult r =
-                    runRegionFallback(pipeline, cache, region, region.start, region.end, complete, name, target, bytes);
+            RunResult r = runRegionFallback(
+                    pipeline, cache, region, region.start, region.end, complete, name, target, bytes, delegated);
             bytes = r.bytes;
             live += r.live;
             cached |= r.cached;
@@ -733,7 +965,8 @@ public final class TransformChainCache {
             CompleteTransformCache.Candidate complete,
             String name,
             String target,
-            byte[] bytes)
+            byte[] bytes,
+            DelegatedLock delegated)
             throws Throwable {
         int start = rangeStart;
         int live = 0;
@@ -773,7 +1006,8 @@ public final class TransformChainCache {
                     byte[] out;
                     DeobfRuntimeHelper.DeobfTrace trace;
                     try {
-                        out = invokeWithExternalDeobfTrace(pipeline, start, name, target, deobfInput, complete);
+                        out = invokeWithExternalDeobfTrace(
+                                pipeline, start, name, target, deobfInput, complete, delegated);
                     } finally {
                         trace = DeobfRuntimeHelper.endDeobfTrace(prevTrace);
                     }
@@ -781,7 +1015,7 @@ public final class TransformChainCache {
                         if (complete != null) {
                             complete.recordDeobf(trace.merged, trace.internalName, trace.superName, trace.interfaces);
                         }
-                        if (out != null && out != deobfInput) {
+                        if (out != null && out != deobfInput && (delegated == null || !delegated.reentrant[0])) {
                             String mappingFp = DeobfRuntimeHelper.mappingFingerprint();
                             if (mappingFp != null && !mappingFp.isEmpty()) {
                                 byte[] storedOut = Arrays.equals(deobfInput, out) ? null : out.clone();
@@ -804,7 +1038,7 @@ public final class TransformChainCache {
                     start++;
                     continue;
                 }
-                bytes = invoke(pipeline, start++, name, target, bytes, complete);
+                bytes = invoke(pipeline, start++, name, target, bytes, complete, delegated);
                 live++;
                 continue;
             }
@@ -826,22 +1060,37 @@ public final class TransformChainCache {
                 if (key != null) {
                     misses.increment();
                 }
+                boolean reentrantBefore = delegated != null && delegated.reentrant[0];
                 for (int i = start; i < end; i++) {
-                    bytes = invoke(pipeline, i, name, target, bytes, complete);
+                    bytes = invoke(pipeline, i, name, target, bytes, complete, delegated);
                 }
                 live += end - start;
-                if (key != null) {
+                if (key != null && (delegated == null || (!reentrantBefore && !delegated.reentrant[0]))) {
                     cache.putOwned(key, segmentResult(before, bytes));
                     stores.increment();
                 }
             }
             start = end;
         }
-        boolean completeStored = complete != null && complete.store(bytes);
-        if (!completeStored && pendingDeobf != null) {
+        boolean canStore = delegated == null || !delegated.reentrant[0];
+        boolean completeStored = canStore && complete != null && complete.store(bytes);
+        if (canStore && !completeStored && pendingDeobf != null) {
             CompleteTransformCache.storeDeobf(pipeline, pendingDeobf, name, target);
         }
         return new RunResult(bytes, live, cached);
+    }
+
+    private static byte[] invokeTransformer(
+            Pipeline pipeline, int index, String name, String target, byte[] bytes, DelegatedLock delegated)
+            throws Throwable {
+        if (delegated != null) {
+            clearDelegatedLock(delegated.lock);
+        }
+        byte[] result = (byte[]) pipeline.nodes[index].invoke.invokeExact(pipeline.instances[index], name, target, bytes);
+        if (delegated != null) {
+            checkAndHandleReentrant(delegated, index);
+        }
+        return result;
     }
 
     private static byte[] invokeWithExternalDeobfTrace(
@@ -850,11 +1099,11 @@ public final class TransformChainCache {
             String name,
             String target,
             byte[] bytes,
-            CompleteTransformCache.Candidate complete)
+            CompleteTransformCache.Candidate complete,
+            DelegatedLock delegated)
             throws Throwable {
-        Node node = pipeline.nodes[index];
         long before = complete == null ? 0 : complete.before(index, name, target, bytes);
-        byte[] result = (byte[]) node.invoke.invokeExact(pipeline.instances[index], name, target, bytes);
+        byte[] result = invokeTransformer(pipeline, index, name, target, bytes, delegated);
         if (complete != null) {
             complete.after(index, before, result);
         }
@@ -880,7 +1129,8 @@ public final class TransformChainCache {
             String name,
             String target,
             byte[] bytes,
-            CompleteTransformCache.Candidate complete)
+            CompleteTransformCache.Candidate complete,
+            DelegatedLock delegated)
             throws Throwable {
         Node node = pipeline.nodes[index];
         long before = complete == null ? 0 : complete.before(index, name, target, bytes);
@@ -888,7 +1138,7 @@ public final class TransformChainCache {
         DeobfRuntimeHelper.DeobfTrace prevTrace = traceDeobf ? DeobfRuntimeHelper.beginDeobfTrace() : null;
         byte[] result;
         try {
-            result = (byte[]) node.invoke.invokeExact(pipeline.instances[index], name, target, bytes);
+            result = invokeTransformer(pipeline, index, name, target, bytes, delegated);
         } finally {
             if (traceDeobf) {
                 DeobfRuntimeHelper.DeobfTrace trace = DeobfRuntimeHelper.endDeobfTrace(prevTrace);
@@ -904,6 +1154,11 @@ public final class TransformChainCache {
     }
 
     static void replay(Pipeline pipeline, int index, String name, String target, byte[] bytes) throws Throwable {
+        replay(pipeline, index, name, target, bytes, null);
+    }
+
+    static void replay(Pipeline pipeline, int index, String name, String target, byte[] bytes, DelegatedLock delegated)
+            throws Throwable {
         liveNodes.increment();
         Node node = pipeline.nodes[index];
         if (!node.readOnlyReplay()) {
@@ -912,7 +1167,7 @@ public final class TransformChainCache {
         boolean deobf = node.logicalName.equals(FORGE + "DeobfuscationTransformer");
         byte[] previousRaw = deobf ? DeobfRuntimeHelper.enterTransform(bytes) : null;
         try {
-            byte[] ignored = (byte[]) node.invoke.invokeExact(pipeline.instances[index], name, target, bytes);
+            invokeTransformer(pipeline, index, name, target, bytes, delegated);
         } finally {
             if (deobf) {
                 DeobfRuntimeHelper.exitTransform(previousRaw);
@@ -981,5 +1236,6 @@ public final class TransformChainCache {
 
     public static void release() {
         previous = null;
+        previousDelegated = null;
     }
 }
