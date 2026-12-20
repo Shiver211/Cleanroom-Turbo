@@ -9,7 +9,9 @@ import com.shiver.cleanroomturbo.patch.forge.EventBusPatcher;
 import com.shiver.cleanroomturbo.patch.forge.ForgeRegistryPatcher;
 import com.shiver.cleanroomturbo.patch.forge.LoadContextPatcher;
 import com.shiver.cleanroomturbo.patch.mixin.CleanroomUtilPatcher;
+import com.shiver.cleanroomturbo.patch.mixin.MixinInfoStatePatcher;
 import com.shiver.cleanroomturbo.patch.mixin.MixinProcessorPatcher;
+import com.shiver.cleanroomturbo.patch.mixin.ReferenceMapperPatcher;
 import com.shiver.cleanroomturbo.patch.resource.ResourcePackPatcher;
 import com.shiver.cleanroomturbo.patch.transform.AccessTransformerPatcher;
 import com.shiver.cleanroomturbo.patch.transform.AdditionalTransformPatcher;
@@ -50,6 +52,8 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
             new TransformChainPatcher(),
             new CleanroomUtilPatcher(),
             new MixinProcessorPatcher(),
+            new ReferenceMapperPatcher(),
+            new MixinInfoStatePatcher(),
             new FoundationBytecodeProviderPatcher(),
             new SoundTransformerPatcher(),
             new AccessTransformerPatcher(),

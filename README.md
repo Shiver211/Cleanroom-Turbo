@@ -37,6 +37,7 @@ Cleanroom-Turbo 是面向 **CleanroomLoader**（Foundation + CleanMix + FML）�
   - 在类加载、`getClassBytes` 与继承关系检查之间共享原始字节码（与转换器输入隔离，每加载器额外内存上限 128 MiB），引入确定缺失哨兵避免自定义虚拟 URL（如 `asmgen:/`）上的重复扫描，并支持通过 `raw-classes.bin` 后台预加载。
 - **Mixin 与转换链缓存（CleanMix & Foundation）**
   - 缓存 `CleanroomUtil.findCompatibilityResource` 结果，并用目标类集合与包名前缀树替换 `MixinProcessor.couldTransformClass` 对全部 `MixinConfig` 的线性遍历。
+  - 按类加载器共享并压缩 `ReferenceMapper` 映射表（保持插入顺序、空键安全、可序列化，并在 `addMapping` 时按需写时复制），并在启动完成后释放已全部应用 Mixin 的 `MixinInfo$State.classNode` AST（若后续被再次访问则透明按需重载）。
   - 缓存已校验的内置转换器（Sound、AccessTransformer、EventSubscriber、Side、Marker、FieldRedirect）及整条 Foundation 转换链、CleanMix 委托 legacy 转换链与 pre-Mixin 区间结果。
   - 实际的 Mixin 目标类、合成类与嵌套宿主类保持实时执行；支持 ColorBlock 与可选的 Actinium 完整重定向，且不强制依赖任何外部模组。
 - **反混淆与字节码预扫描（FML）**
@@ -77,6 +78,7 @@ Cleanroom-Turbo 是面向 **CleanroomLoader**（Foundation + CleanMix + FML）�
 | `classloader` | `true` | Foundation `ActualClassLoader` 索引、资源查找与父委托优化 |
 | `classBytesCache` | `true` | 类加载器原始类字节码共享缓存（依赖 `classloader`） |
 | `cleanmix` | `true` | CleanMix 元数据、目标索引与委托转换器优化 |
+| `cleanmixMemory` | `true` | `ReferenceMapper` 映射表压缩共享与启动后已应用 Mixin AST 释放（依赖 `cleanmix`） |
 | `deobf` | `true` | 反混淆快速跳过、轻量扫描、父类映射与 LoliASM 映射表保护 |
 | `transformers` | `true` | FML 内置转换器常量池前置预检 |
 | `transformCache` | `true` | 内置转换器与整链/区间转换缓存（依赖 `classloader` 与 `cleanmix`） |
@@ -113,7 +115,7 @@ Cleanroom-Turbo 是面向 **CleanroomLoader**（Foundation + CleanMix + FML）�
 
 ### 缓存文件与生命周期
 
-默认缓存目录为 `cache/cleanroom-turbo/`。在 Forge 进入 `AVAILABLE` 状态 **5 秒后**，后台线程会将待写入记录刷盘、关闭启动期缓存并释放预加载数组与缓存内存索引（若提前退出则由 JVM 关闭钩子执行相同清理）。
+默认缓存目录为 `cache/cleanroom-turbo/`。在 Forge 进入 `AVAILABLE` 状态 **5 秒后**，后台线程会将待写入记录刷盘、关闭启动期缓存并释放预加载数组与缓存内存索引（若提前退出则由 JVM 关闭钩子执行相同清理）。开启 `cleanmixMemory` 时（即使 `diskCache=false`），同一时机也会清空 `ReferenceMapper` 去重缓存并释放已全部应用 Mixin 的 `ClassNode` AST，同时为仍有未加载目标或热重载状态的 Mixin 保留热节点。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -132,7 +134,7 @@ Cleanroom-Turbo 是面向 **CleanroomLoader**（Foundation + CleanMix + FML）�
 
 1. **开启调试日志**：添加 `-Dcleanroomturbo.debug=true` 查看补丁状态与实时转换边界。
 2. **定位转换器冲突**：先尝试 `-Dcleanroomturbo.speculativeTransforms=false`；如果恢复正常，可通过 `-Dcleanroomturbo.liveTransformers=<问题转换器类名或包前缀>` 仅排除该转换器，保留其余优化。
-3. **二分排查模块**：按需单独关闭某模块（如 `-Dcleanroomturbo.transformCache=false`、`-Dcleanroomturbo.resources=false`、`-Dcleanroomturbo.configSave=false`），必要时删除 `cache/cleanroom-turbo/` 目录重新冷启动测试。
+3. **二分排查模块**：按需单独关闭某模块（如 `-Dcleanroomturbo.transformCache=false`、`-Dcleanroomturbo.cleanmixMemory=false`、`-Dcleanroomturbo.resources=false`、`-Dcleanroomturbo.configSave=false`），必要时删除 `cache/cleanroom-turbo/` 目录重新冷启动测试。
 
 ### 从源码构建
 
@@ -182,6 +184,7 @@ It patches only a small allowlist of core classes as they load and detaches its 
   - Shares raw class bytes across classloading, `getClassBytes`, and hierarchy checks (detached from transformer mutations; up to 128 MiB extra raw bytes per loader), uses definite-miss sentinels to skip redundant virtual URL probes (e.g., `asmgen:/`), and supports background preloading via `raw-classes.bin`.
 - **Mixin & Transform Pipeline Caching (`CleanMix` & `Foundation`)**
   - Caches `CleanroomUtil.findCompatibilityResource` lookups and replaces linear scans over all `MixinConfig` objects in `MixinProcessor.couldTransformClass` with an aggregated target set and package prefix trie.
+  - Deduplicates and compacts shared `ReferenceMapper` tables across `MixinConfig` instances (scoped by classloader; preserving insertion order, null safety, serializability, and targeted copy-on-write on `addMapping`), and evicts `MixinInfo$State.classNode` ASTs for fully applied mixins after startup with transparent on-demand reload.
   - Caches fingerprinted stock transformers (Sound, AccessTransformer, EventSubscriber, Side, Marker, FieldRedirect) as well as full Foundation pipelines, CleanMix delegated legacy transformer chains, and pre-Mixin sub-regions.
   - Real Mixin targets, synthetic classes, and nest hosts always execute live; supports ColorBlock and optional Actinium redirection with zero hard mod dependencies.
 - **Deobfuscation & Bytecode Pre-Scanning (`FML`)**
@@ -222,6 +225,7 @@ All options can be passed as JVM system properties (`-Dcleanroomturbo.<key>=<val
 | `classloader` | `true` | Foundation `ActualClassLoader` indexing, lookup consolidation, and parent bypass |
 | `classBytesCache` | `true` | Shared raw class byte cache (requires `classloader`) |
 | `cleanmix` | `true` | CleanMix metadata, target index, and delegated legacy transformer caching |
+| `cleanmixMemory` | `true` | `ReferenceMapper` table compaction/sharing and post-startup applied Mixin AST eviction (requires `cleanmix`) |
 | `deobf` | `true` | Fast deobfuscation skip, header scanner, super-map optimization, and LoliASM map guard |
 | `transformers` | `true` | Constant-pool pre-checks for stock FML transformers |
 | `transformCache` | `true` | Pure-node and full/partial transform chain caching (requires `classloader` and `cleanmix`) |
@@ -258,7 +262,7 @@ All options can be passed as JVM system properties (`-Dcleanroomturbo.<key>=<val
 
 ### Cache Files & Lifecycle
 
-Cache files live under `cache/cleanroom-turbo/` by default. **5 seconds after** Forge reaches `AVAILABLE`, a background task flushes pending writes, closes startup caches, and releases preloaded arrays and in-memory cache indexes (the JVM shutdown hook performs the same cleanup if launch exits early).
+Cache files live under `cache/cleanroom-turbo/` by default. **5 seconds after** Forge reaches `AVAILABLE`, a background task flushes pending writes, closes startup caches, and releases preloaded arrays and in-memory cache indexes (the JVM shutdown hook performs the same cleanup if launch exits early). When `cleanmixMemory` is enabled (even with `diskCache=false`), the same post-`AVAILABLE` trigger also clears the `ReferenceMapper` dedup cache and evicts `ClassNode` ASTs for fully applied mixins while keeping mixins with unhandled targets or reloaded state hot in memory.
 
 | File | Contents |
 | --- | --- |
@@ -277,7 +281,7 @@ If a modpack fails to start or behaves unexpectedly with Cleanroom-Turbo:
 
 1. **Enable debug logging** with `-Dcleanroomturbo.debug=true` to inspect patched targets and live transform boundaries.
 2. **Isolate transformer side effects** by testing `-Dcleanroomturbo.speculativeTransforms=false`. If that resolves the issue, narrow it down with `-Dcleanroomturbo.liveTransformers=<class-or-prefix>` to keep caching active for everything else.
-3. **Bisect individual modules** (e.g., `-Dcleanroomturbo.transformCache=false`, `-Dcleanroomturbo.resources=false`, `-Dcleanroomturbo.configSave=false`), and clear `cache/cleanroom-turbo/` if you want a clean cold-start test.
+3. **Bisect individual modules** (e.g., `-Dcleanroomturbo.transformCache=false`, `-Dcleanroomturbo.cleanmixMemory=false`, `-Dcleanroomturbo.resources=false`, `-Dcleanroomturbo.configSave=false`), and clear `cache/cleanroom-turbo/` if you want a clean cold-start test.
 
 ### Building from Source
 

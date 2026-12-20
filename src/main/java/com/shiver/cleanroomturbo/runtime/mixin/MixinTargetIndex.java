@@ -38,7 +38,10 @@ public final class MixinTargetIndex {
         if (processor == null || configs == null || className == null || reflectionFailed) {
             return false;
         }
-        MixinTargetIndex index = PROCESSOR_INDICES.computeIfAbsent(processor, p -> new MixinTargetIndex());
+        MixinTargetIndex index = PROCESSOR_INDICES.computeIfAbsent(processor, p -> {
+            MixinMetadataCleaner.registerProcessor(p, configs);
+            return new MixinTargetIndex();
+        });
         int size = configs.size();
         if (index.cachedEpoch != currentEpoch || index.cachedConfigCount != size) {
             index.rebuild(configs, currentEpoch, size);

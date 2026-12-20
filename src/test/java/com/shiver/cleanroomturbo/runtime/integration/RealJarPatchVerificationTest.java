@@ -61,6 +61,13 @@ public class RealJarPatchVerificationTest {
             verifyTarget(
                     transformer, verifyLoader, CLEANMIX_JAR, "org/spongepowered/asm/mixin/transformer/MixinProcessor");
             verifyTarget(
+                    transformer, verifyLoader, CLEANMIX_JAR, "org/spongepowered/asm/mixin/refmap/ReferenceMapper");
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANMIX_JAR,
+                    "org/spongepowered/asm/mixin/transformer/MixinInfo$State");
+            verifyTarget(
                     transformer,
                     verifyLoader,
                     CLEANROOM_JAR,
@@ -380,6 +387,36 @@ public class RealJarPatchVerificationTest {
         if (internalName.endsWith("MixinProcessor")) {
             assertTrue(
                     foundBumpEpochInPrepareBatch, "Expected ct$configEpoch increment in MixinProcessor.prepareBatch");
+        }
+        if (internalName.endsWith("ReferenceMapper")) {
+            assertEquals(1, calls(cn, "read", "com/shiver/cleanroomturbo/runtime/mixin/RefmapCache", "get"));
+            assertTrue(
+                    calls(cn, "read", "com/shiver/cleanroomturbo/runtime/mixin/RefmapCache", "compactAndStore") >= 1,
+                    "Expected RefmapCache.compactAndStore in ReferenceMapper.read");
+            assertEquals(
+                    1,
+                    calls(
+                            cn,
+                            "addMapping",
+                            "com/shiver/cleanroomturbo/runtime/mixin/RefmapCache",
+                            "ensureMutableMappings"));
+            assertEquals(
+                    1,
+                    calls(cn, "addMapping", "com/shiver/cleanroomturbo/runtime/mixin/RefmapCache", "ensureMutableData"));
+        }
+        if (internalName.endsWith("MixinInfo$State")) {
+            assertTrue(
+                    cn.methods.stream().anyMatch(m -> "ct$ensureClassNode".equals(m.name)),
+                    "Expected ct$ensureClassNode helper on MixinInfo$State");
+            assertEquals(
+                    1,
+                    calls(
+                            cn,
+                            "ct$ensureClassNode",
+                            "com/shiver/cleanroomturbo/runtime/mixin/MixinMetadataCleaner",
+                            "reloadClassNode"));
+            assertEquals(1, calls(cn, "getClassNode", internalName, "ct$ensureClassNode"));
+            assertEquals(1, calls(cn, "createClassNode", internalName, "ct$ensureClassNode"));
         }
         if (internalName.endsWith("FMLDeobfuscatingRemapper")) {
             assertTrue(

@@ -4,6 +4,7 @@ import com.shiver.cleanroomturbo.agent.TurboConfig;
 import com.shiver.cleanroomturbo.runtime.classloader.ArchiveResourceIndex;
 import com.shiver.cleanroomturbo.runtime.classloader.RawClassPreloader;
 import com.shiver.cleanroomturbo.runtime.discovery.DiscoveryClassCache;
+import com.shiver.cleanroomturbo.runtime.mixin.MixinMetadataCleaner;
 import com.shiver.cleanroomturbo.runtime.transform.CompleteTransformCache;
 import com.shiver.cleanroomturbo.runtime.transform.PersistentTransformCache;
 import com.shiver.cleanroomturbo.runtime.transform.TransformChainCache;
@@ -149,11 +150,12 @@ public final class RuntimeDiskCaches {
     }
 
     public static void onLoaderState(Object loaderState) {
+        if (!(loaderState instanceof Enum<?> value) || !value.name().equals("AVAILABLE")) {
+            return;
+        }
+        MixinMetadataCleaner.scheduleAfterStartup();
         State current = state;
-        if (current != null
-                && loaderState instanceof Enum<?> value
-                && value.name().equals("AVAILABLE")
-                && startupFinished.compareAndSet(false, true)) {
+        if (current != null && startupFinished.compareAndSet(false, true)) {
             current.cleanup.schedule(RuntimeDiskCaches::close, 5, TimeUnit.SECONDS);
         }
     }

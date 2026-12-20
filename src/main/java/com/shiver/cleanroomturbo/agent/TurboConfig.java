@@ -17,6 +17,7 @@ public final class TurboConfig {
     private static volatile boolean classloader = getBoolProp("cleanroomturbo.classloader", true);
     private static volatile boolean classBytesCache = getBoolProp("cleanroomturbo.classBytesCache", true);
     private static volatile boolean cleanmix = getBoolProp("cleanroomturbo.cleanmix", true);
+    private static volatile boolean cleanmixMemory = getBoolProp("cleanroomturbo.cleanmixMemory", true);
     private static volatile boolean deobf = getBoolProp("cleanroomturbo.deobf", true);
     private static volatile boolean transformers = getBoolProp("cleanroomturbo.transformers", true);
     private static volatile boolean discoverer = getBoolProp("cleanroomturbo.discoverer", true);
@@ -61,6 +62,9 @@ public final class TurboConfig {
         }
         if (parsed.containsKey("cleanmix")) {
             cleanmix = Boolean.parseBoolean(parsed.get("cleanmix"));
+        }
+        if (parsed.containsKey("cleanmixMemory")) {
+            cleanmixMemory = Boolean.parseBoolean(parsed.get("cleanmixMemory"));
         }
         if (parsed.containsKey("deobf")) {
             deobf = Boolean.parseBoolean(parsed.get("deobf"));
@@ -213,6 +217,10 @@ public final class TurboConfig {
 
     public static boolean isCleanmixEnabled() {
         return cleanmix;
+    }
+
+    public static boolean isCleanmixMemoryEnabled() {
+        return cleanmix && cleanmixMemory;
     }
 
     public static boolean isDeobfEnabled() {

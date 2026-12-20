@@ -41,7 +41,9 @@ public final class LoadContextPatcher implements Opcodes {
 
         @Override
         public boolean isEnabled() {
-            return TurboConfig.isEventBusEnabled() || TurboConfig.isDiskCacheEnabled();
+            return TurboConfig.isEventBusEnabled()
+                    || TurboConfig.isDiskCacheEnabled()
+                    || TurboConfig.isCleanmixMemoryEnabled();
         }
 
         @Override
