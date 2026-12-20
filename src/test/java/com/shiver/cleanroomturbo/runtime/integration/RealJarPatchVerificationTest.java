@@ -70,6 +70,11 @@ public class RealJarPatchVerificationTest {
             verifyTarget(
                     transformer,
                     verifyLoader,
+                    CLEANMIX_JAR,
+                    "org/spongepowered/asm/mixin/transformer/ClassInfo");
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
                     CLEANROOM_JAR,
                     "com/cleanroommc/cleanmix/service/FoundationBytecodeProvider");
             verifyTarget(
@@ -114,6 +119,11 @@ public class RealJarPatchVerificationTest {
                     transformer, verifyLoader, CLEANROOM_JAR, "net/minecraftforge/fml/common/eventhandler/EventBus");
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR, "net/minecraftforge/fml/common/LoadController");
             verifyTarget(transformer, verifyLoader, CLEANROOM_JAR, "net/minecraftforge/fml/common/Loader");
+            verifyTarget(
+                    transformer,
+                    verifyLoader,
+                    CLEANROOM_JAR,
+                    "net/minecraftforge/fml/common/discovery/ASMDataTable");
             verifyTarget(
                     transformer,
                     verifyLoader,

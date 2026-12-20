@@ -9,7 +9,12 @@ import java.util.Set;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.IincInsnNode;
+import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.VarInsnNode;
 
 /**
  * Contract and shared ASM helpers for bytecode class patchers.
@@ -46,6 +51,30 @@ public interface ClassPatcher {
         ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_MAXS);
         node.accept(cw);
         return cw.toByteArray();
+    }
+
+    /** Computes the next unused local variable slot in {@code mn}, accounting for wide types. */
+    static int nextLocalSlot(MethodNode mn) {
+        int next = (mn.access & Opcodes.ACC_STATIC) == 0 ? 1 : 0;
+        for (Type arg : Type.getArgumentTypes(mn.desc)) {
+            next += arg.getSize();
+        }
+        next = Math.max(next, mn.maxLocals);
+        for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn instanceof VarInsnNode v) {
+                int op = v.getOpcode();
+                int width = (op == Opcodes.LLOAD
+                                || op == Opcodes.DLOAD
+                                || op == Opcodes.LSTORE
+                                || op == Opcodes.DSTORE)
+                        ? 2
+                        : 1;
+                next = Math.max(next, v.var + width);
+            } else if (insn instanceof IincInsnNode iinc) {
+                next = Math.max(next, iinc.var + 1);
+            }
+        }
+        return next;
     }
 
     /**

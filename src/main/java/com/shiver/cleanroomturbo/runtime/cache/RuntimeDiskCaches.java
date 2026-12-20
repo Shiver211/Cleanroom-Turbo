@@ -153,10 +153,27 @@ public final class RuntimeDiskCaches {
         if (!(loaderState instanceof Enum<?> value) || !value.name().equals("AVAILABLE")) {
             return;
         }
-        MixinMetadataCleaner.scheduleAfterStartup();
+        MixinMetadataCleaner.scheduleAfterStartup(loaderState.getClass().getClassLoader());
         State current = state;
-        if (current != null && startupFinished.compareAndSet(false, true)) {
-            current.cleanup.schedule(RuntimeDiskCaches::close, 5, TimeUnit.SECONDS);
+        if (startupFinished.compareAndSet(false, true)) {
+            if (current != null) {
+                current.cleanup.schedule(RuntimeDiskCaches::close, 5, TimeUnit.SECONDS);
+            } else {
+                ScheduledExecutorService cleanup = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform()
+                        .daemon()
+                        .name("CleanroomTurbo-post-startup-cleanup")
+                        .factory());
+                cleanup.schedule(
+                        () -> {
+                            try {
+                                ArchiveResourceIndex.releaseStartupCaches();
+                            } finally {
+                                cleanup.shutdown();
+                            }
+                        },
+                        5,
+                        TimeUnit.SECONDS);
+            }
         }
     }
 
@@ -234,7 +251,7 @@ public final class RuntimeDiskCaches {
         if (current.discovery != null) {
             current.discovery.close();
         }
-        ArchiveResourceIndex.releasePreloadedClasses();
+        ArchiveResourceIndex.releaseStartupCaches();
         TransformChainCache.release();
         CompleteTransformCache.release();
         if (current.rawBytes != null) {

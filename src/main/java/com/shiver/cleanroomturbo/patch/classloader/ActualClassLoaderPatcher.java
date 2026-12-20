@@ -469,8 +469,49 @@ public final class ActualClassLoaderPatcher implements ClassPatcher, Opcodes {
 
         mn.instructions.insertBefore(startNode, fastPath);
         mn.instructions.insertBefore(transformerExceptionsGet, afterPackageLabel);
+        canonicalizeCodeSourceUrls(mn);
         hookFindClassThrowableCatch(mn);
         return true;
+    }
+
+    /**
+     * Rewrites {@code urlConnection.getURL()} calls feeding {@code new CodeSource(URL, CodeSigner[])}
+     * to {@link com.shiver.cleanroomturbo.runtime.classloader.ArchiveResourceIndex#codeSourceUrl(java.net.URLConnection)}
+     * so fallback {@code JarURLConnection} paths also share one {@code CodeSource}/{@code ProtectionDomain}
+     * per JAR instead of creating one per loaded class.
+     */
+    private static void canonicalizeCodeSourceUrls(MethodNode mn) {
+        for (AbstractInsnNode insn = mn.instructions.getFirst(); insn != null; insn = insn.getNext()) {
+            if (insn instanceof MethodInsnNode min
+                    && min.getOpcode() == INVOKEVIRTUAL
+                    && "java/net/URLConnection".equals(min.owner)
+                    && "getURL".equals(min.name)
+                    && "()Ljava/net/URL;".equals(min.desc)
+                    && feedsCodeSourceInit(min)) {
+                min.setOpcode(INVOKESTATIC);
+                min.owner = INDEX_CLASS;
+                min.name = "codeSourceUrl";
+                min.desc = "(Ljava/net/URLConnection;)Ljava/net/URL;";
+                min.itf = false;
+            }
+        }
+    }
+
+    private static boolean feedsCodeSourceInit(AbstractInsnNode getUrlInsn) {
+        int steps = 0;
+        for (AbstractInsnNode cur = getUrlInsn.getNext(); cur != null && steps < 6; cur = cur.getNext()) {
+            if (cur.getOpcode() < 0) {
+                continue;
+            }
+            steps++;
+            if (cur instanceof MethodInsnNode init
+                    && init.getOpcode() == INVOKESPECIAL
+                    && "java/security/CodeSource".equals(init.owner)
+                    && "<init>".equals(init.name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void hookFindClassThrowableCatch(MethodNode mn) {

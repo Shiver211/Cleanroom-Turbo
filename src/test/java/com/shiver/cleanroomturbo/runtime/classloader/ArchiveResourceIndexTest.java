@@ -150,7 +150,8 @@ public class ArchiveResourceIndexTest implements Opcodes {
                     var resolved = ArchiveResourceIndex.resolveForFindClass(loader, path, "demo." + name, true, null);
                     assertNotNull(resolved);
                     assertEquals(expected, text(resolved.bytes));
-                    assertEquals(expected, text(readUrl(resolved.codeSourceUrl)));
+                    assertEquals("jar", resolved.codeSourceUrl.getProtocol());
+                    assertEquals(resolved.jarFileUrl.toExternalForm() + "!/", resolved.codeSourceUrl.getPath());
                 }
             } finally {
                 closeIndex(loader);
@@ -637,8 +638,65 @@ public class ArchiveResourceIndexTest implements Opcodes {
                         SecurityException.class,
                         () -> ArchiveResourceIndex.resolveForFindClass(
                                 loader, "demo/Second.class", "demo.Second", true, null));
+
+                // After post-startup cache release, quiet raw inspection must keep unverified read
+                // semantics without leaking SecurityException, while formal classloading still rejects.
+                ArchiveResourceIndex.releaseStartupCaches();
+                byte[] rawAfterRelease = ArchiveResourceIndex.getRawClassBytesQuiet(loader, "demo/Second");
+                assertNotNull(rawAfterRelease);
+                assertEquals("tampered-bytes", text(rawAfterRelease));
+                assertNull(ArchiveResourceIndex.getRawClassHeaderQuiet(loader, "demo/Second"));
+                assertThrows(
+                        SecurityException.class,
+                        () -> ArchiveResourceIndex.resolveForFindClass(
+                                loader, "demo/Second.class", "demo.Second", true, null));
             } finally {
                 index.close();
+            }
+        }
+    }
+
+    @Test
+    void codeSourceUrlCanonicalizesPerJarAndReleaseStartupCachesDropsEntries(@TempDir Path dir) throws Exception {
+        Path jar = writeJar(
+                dir.resolve("shared.jar"),
+                Map.of("Implementation-Title", "SharedJar"),
+                Map.of("demo/One.class", "one-bytes", "demo/Two.class", "two-bytes"));
+        URL[] urls = {jar.toUri().toURL()};
+        try (URLClassLoader loader = new URLClassLoader(urls, null)) {
+            ArchiveResourceIndex.registerInitialUrls(loader, urls);
+            try {
+                var r1 = ArchiveResourceIndex.resolveForFindClass(loader, "demo/One.class", "demo.One", true, null);
+                var r2 = ArchiveResourceIndex.resolveForFindClass(loader, "demo/Two.class", "demo.Two", true, null);
+                assertNotNull(r1);
+                assertNotNull(r2);
+                URL expectedJarRoot = new URL("jar", "", -1, jar.toUri().toURL().toExternalForm() + "!/");
+                assertEquals(expectedJarRoot, r1.codeSourceUrl);
+                assertEquals("jar", r1.codeSourceUrl.getProtocol());
+                assertEquals(r1.codeSourceUrl, r2.codeSourceUrl);
+                assertNotNull(r1.manifest);
+                assertEquals("SharedJar", r1.manifest.getMainAttributes().getValue("Implementation-Title"));
+
+                // Verify FMLSanityChecker-compatible path parsing on canonical jar: root URL
+                String sanityPath = r1.codeSourceUrl.getPath().substring(5);
+                sanityPath = sanityPath.substring(0, sanityPath.lastIndexOf('!'));
+                assertTrue(sanityPath.endsWith("shared.jar"), "FMLSanityChecker path must resolve to jar: " + sanityPath);
+
+                // Fallback JarURLConnection canonicalization preserves jar: root URL
+                URL entryUrl = new URL("jar:" + jar.toUri().toURL().toExternalForm() + "!/demo/One.class");
+                URLConnection conn = entryUrl.openConnection();
+                assertEquals(expectedJarRoot, ArchiveResourceIndex.codeSourceUrl(conn));
+
+                // Post-startup cleanup clears cached entries and softens Manifest while keeping lazy lookup working
+                ArchiveResourceIndex.releaseStartupCaches();
+                var rAfter = ArchiveResourceIndex.resolveForFindClass(loader, "demo/One.class", "demo.One", true, null);
+                assertNotNull(rAfter);
+                assertEquals("one-bytes", text(rAfter.bytes));
+                assertEquals(expectedJarRoot, rAfter.codeSourceUrl);
+                assertNotNull(rAfter.manifest);
+                assertEquals("SharedJar", rAfter.manifest.getMainAttributes().getValue("Implementation-Title"));
+            } finally {
+                closeIndex(loader);
             }
         }
     }

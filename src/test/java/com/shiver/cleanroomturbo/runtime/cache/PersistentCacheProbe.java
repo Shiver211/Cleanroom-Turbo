@@ -56,13 +56,12 @@ public final class PersistentCacheProbe implements Opcodes {
                 Class<?> owner =
                         game.loadClass("net.minecraftforge.fml.common.asm.transformers.SoundEngineFixTransformer");
                 check(owner.getClassLoader() == game, "Transformer did not use Foundation loader");
+                URL codeSourceLoc = owner.getProtectionDomain().getCodeSource().getLocation();
                 check(
-                        owner.getProtectionDomain()
-                                .getCodeSource()
-                                .getLocation()
-                                .getProtocol()
-                                .equals("jar"),
-                        "Foundation must expose its real jar entry CodeSource");
+                        codeSourceLoc != null
+                                && "jar".equals(codeSourceLoc.getProtocol())
+                                && codeSourceLoc.getPath().endsWith(".jar!/"),
+                        "Foundation must expose canonical per-JAR jar: CodeSource location: " + codeSourceLoc);
                 var index = ArchiveResourceIndex.forLoader(game);
                 RuntimeDiskCaches.awaitPreload(index);
                 var cacheField = game.getClass().getDeclaredField("resourceCache");

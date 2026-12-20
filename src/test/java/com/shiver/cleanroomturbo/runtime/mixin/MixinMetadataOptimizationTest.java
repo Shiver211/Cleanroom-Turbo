@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.shiver.cleanroomturbo.patch.forge.AsmDataTablePatcher;
+import com.shiver.cleanroomturbo.patch.mixin.ClassInfoPatcher;
 import com.shiver.cleanroomturbo.patch.mixin.MixinInfoStatePatcher;
 import com.shiver.cleanroomturbo.patch.mixin.ReferenceMapperPatcher;
 import java.io.ByteArrayInputStream;
@@ -17,6 +19,7 @@ import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.util.AbstractList;
 import java.util.AbstractSet;
@@ -38,6 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Label;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.ClassNode;
 
@@ -902,6 +906,333 @@ class MixinMetadataOptimizationTest implements Opcodes {
         ctor.visitInsn(RETURN);
         ctor.visitMaxs(0, 0);
         ctor.visitEnd();
+        cw.visitEnd();
+        return cw.toByteArray();
+    }
+
+    @Test
+    void classInfoPatcherSynchronizesCacheAndCleanerEvictsHelpersAndTrimsAppliedFrames() throws Exception {
+        ClassInfoPatcher patcher = new ClassInfoPatcher();
+        byte[] patchedClassInfo = patcher.patch(getClass().getClassLoader(), buildSyntheticClassInfoClass());
+        assertNotNull(patchedClassInfo);
+
+        MultiClassLoader loader = new MultiClassLoader(getClass().getClassLoader());
+        loader.define("org.spongepowered.asm.mixin.transformer.ClassInfo$Method", buildSyntheticClassInfoMethodClass());
+        loader.define(
+                "org.spongepowered.asm.mixin.transformer.ClassInfo$InterfaceMethod",
+                buildSyntheticClassInfoInterfaceMethodClass());
+        loader.define("org.spongepowered.asm.mixin.transformer.ClassInfo", patchedClassInfo);
+
+        Class<?> classInfoCls = loader.loadClass("org.spongepowered.asm.mixin.transformer.ClassInfo");
+        Class<?> methodCls = loader.loadClass("org.spongepowered.asm.mixin.transformer.ClassInfo$Method");
+        Class<?> ifaceMethodCls = loader.loadClass("org.spongepowered.asm.mixin.transformer.ClassInfo$InterfaceMethod");
+
+        Field cacheField = classInfoCls.getDeclaredField("cache");
+        cacheField.setAccessible(true);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> cache = (Map<String, Object>) cacheField.get(null);
+        assertTrue(cache.getClass().getName().contains("Synchronized"), "cache should be synchronized");
+
+        var ciCtor = classInfoCls.getConstructor(boolean.class, Set.class, Set.class, Set.class);
+        var mCtor = methodCls.getConstructor(List.class);
+        var imCtor = ifaceMethodCls.getConstructor(List.class);
+
+        Object helper = ciCtor.newInstance(false, new HashSet<>(), null, new HashSet<>());
+        // In CleanMix 0.7.2, MixinInfo.postApply() records appliedMixins on the Mixin's own ClassInfo
+        // (not on the target ClassInfo). Target ClassInfo only populates `mixins` and leaves `appliedMixins` null.
+        ArrayList<Object> mixinFrames = new ArrayList<>(List.of("frame-mixin"));
+        Object appliedMixinInfo = ciCtor.newInstance(
+                true,
+                new HashSet<>(),
+                new HashSet<>(List.of("M1")),
+                new HashSet<>(List.of(mCtor.newInstance(mixinFrames))));
+        Object unappliedMixinInfo = ciCtor.newInstance(true, new HashSet<>(), null, new HashSet<>());
+
+        // Use InterfaceMethod (subclass without declared frames field) as the first method in appliedTarget.
+        // Target's own appliedMixins is null, matching real CleanMix runtime state.
+        ArrayList<Object> appliedFrames = new ArrayList<>(List.of("f1", "f2"));
+        Object appliedTarget = ciCtor.newInstance(
+                false,
+                new HashSet<>(List.of("M1")),
+                null,
+                new HashSet<>(List.of(imCtor.newInstance(appliedFrames))));
+        // Prepared-but-unapplied target (even if missing from unhandledInternalNames) must keep frames!
+        ArrayList<Object> preparedOnlyFrames = new ArrayList<>(List.of("p1"));
+        Object preparedOnlyTarget = ciCtor.newInstance(
+                false,
+                new HashSet<>(List.of("M3")),
+                null,
+                new HashSet<>(List.of(mCtor.newInstance(preparedOnlyFrames))));
+        // Multi-target mixin M1 already applied to AppliedTarget, still pending on UnhandledTarget: must keep frames!
+        ArrayList<Object> unhandledFrames = new ArrayList<>(List.of("u1"));
+        Object unhandledTarget = ciCtor.newInstance(
+                false,
+                new HashSet<>(List.of("M1")),
+                null,
+                new HashSet<>(List.of(mCtor.newInstance(unhandledFrames))));
+
+        cache.put("java/util/Helper", helper);
+        cache.put("com/missing/NegativeEntry", null);
+        cache.put("com/demo/MyMixin", appliedMixinInfo);
+        cache.put("com/demo/UnappliedMixin", unappliedMixinInfo);
+        cache.put("com/demo/AppliedTarget", appliedTarget);
+        cache.put("com/demo/PreparedOnlyTarget", preparedOnlyTarget);
+        cache.put("com/demo/UnhandledTarget", unhandledTarget);
+
+        var stats = MixinMetadataCleaner.cleanupClassInfoCache(loader, Set.of("com/demo/UnhandledTarget"));
+        assertEquals(1, stats.evictedEntries());
+        assertEquals(1, stats.evictedNulls());
+        assertEquals(2, stats.clearedFrames());
+        assertFalse(cache.containsKey("java/util/Helper"));
+        assertFalse(cache.containsKey("com/missing/NegativeEntry"));
+        assertTrue(cache.containsKey("java/lang/Object"));
+        assertTrue(cache.containsKey("com/demo/MyMixin"));
+        assertTrue(cache.containsKey("com/demo/UnappliedMixin"));
+        assertTrue(cache.containsKey("com/demo/AppliedTarget"));
+        assertTrue(cache.containsKey("com/demo/PreparedOnlyTarget"));
+        assertTrue(cache.containsKey("com/demo/UnhandledTarget"));
+        assertEquals(1, mixinFrames.size(), "Mixin ClassInfo FrameData must remain intact");
+        assertTrue(appliedFrames.isEmpty(), "Applied target InterfaceMethod FrameData should be trimmed");
+        assertEquals(1, preparedOnlyFrames.size(), "Prepared-only unapplied target FrameData must remain intact");
+        assertEquals(1, unhandledFrames.size(), "Unhandled target FrameData must remain intact");
+    }
+
+    @Test
+    void asmDataTableCleanerRequiresVolatilePatchAndClearsSafely() throws Exception {
+        class UnpatchedAsmDataTable {
+            Map<Object, Object> containerAnnotationData = new HashMap<>(Map.of("modA", "data"));
+        }
+        UnpatchedAsmDataTable unpatched = new UnpatchedAsmDataTable();
+        assertFalse(
+                MixinMetadataCleaner.clearAsmDataTableContainerCache(unpatched),
+                "Must fail closed when containerAnnotationData is not volatile and StellarCore ref is absent");
+        assertNotNull(unpatched.containerAnnotationData);
+
+        // StellarCore active: containerAnnotationData remains non-volatile alongside stellar_core$atomicRef;
+        // cleaner must skip without mutating either field or falsely reporting memory freed.
+        class StellarCoreAsmDataTable {
+            Map<Object, Object> containerAnnotationData = new HashMap<>(Map.of("modA", "shared"));
+            java.util.concurrent.atomic.AtomicReference<Object> stellar_core$atomicRef =
+                    new java.util.concurrent.atomic.AtomicReference<>(containerAnnotationData);
+        }
+        StellarCoreAsmDataTable stellar = new StellarCoreAsmDataTable();
+        assertFalse(
+                MixinMetadataCleaner.clearAsmDataTableContainerCache(stellar),
+                "Must skip cleanly when StellarCore MixinASMDataTable retains non-volatile containerAnnotationData");
+        assertNotNull(stellar.containerAnnotationData);
+        assertSame(stellar.containerAnnotationData, stellar.stellar_core$atomicRef.get());
+
+        // Real AsmDataTablePatcher bytecode test: patch -> build -> clear -> rebuild
+        AsmDataTablePatcher patcher = new AsmDataTablePatcher();
+        assertNull(
+                patcher.patch(getClass().getClassLoader(), buildSyntheticAsmDataTableClass(true)),
+                "AsmDataTablePatcher should skip cleanly when StellarCore atomicRef field is present");
+
+        byte[] patchedBytes = patcher.patch(getClass().getClassLoader(), buildSyntheticAsmDataTableClass(false));
+        assertNotNull(patchedBytes);
+
+        MultiClassLoader loader = new MultiClassLoader(getClass().getClassLoader());
+        loader.define("net.minecraftforge.fml.common.ModContainer", buildEmptyInterface("net/minecraftforge/fml/common/ModContainer"));
+        loader.define("com.google.common.collect.SetMultimap", buildEmptyInterface("com/google/common/collect/SetMultimap"));
+        loader.define("net.minecraftforge.fml.common.discovery.ASMDataTable", patchedBytes);
+
+        Class<?> modContainerCls = loader.loadClass("net.minecraftforge.fml.common.ModContainer");
+        Class<?> tableCls = loader.loadClass("net.minecraftforge.fml.common.discovery.ASMDataTable");
+        Field containerField = tableCls.getDeclaredField("containerAnnotationData");
+        containerField.setAccessible(true);
+        assertTrue(Modifier.isVolatile(containerField.getModifiers()), "containerAnnotationData must be volatile");
+
+        Field buildsField = tableCls.getDeclaredField("builds");
+        buildsField.setAccessible(true);
+        Method getAnnotationsFor = tableCls.getMethod("getAnnotationsFor", modContainerCls);
+
+        Object table = tableCls.getDeclaredConstructor().newInstance();
+        getAnnotationsFor.invoke(table, new Object[] {null});
+        assertEquals(1, buildsField.getInt(table));
+        assertNotNull(containerField.get(table));
+
+        // Second call uses cached map
+        getAnnotationsFor.invoke(table, new Object[] {null});
+        assertEquals(1, buildsField.getInt(table));
+
+        // Clear cache and verify next call transparently rebuilds it
+        assertTrue(MixinMetadataCleaner.clearAsmDataTableContainerCache(table));
+        assertNull(containerField.get(table));
+        assertFalse(MixinMetadataCleaner.clearAsmDataTableContainerCache(table));
+
+        getAnnotationsFor.invoke(table, new Object[] {null});
+        assertEquals(2, buildsField.getInt(table));
+        assertNotNull(containerField.get(table));
+    }
+
+    private static byte[] buildEmptyInterface(String internalName) {
+        ClassWriter cw = new ClassWriter(0);
+        cw.visit(V17, ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT, internalName, null, "java/lang/Object", null);
+        cw.visitEnd();
+        return cw.toByteArray();
+    }
+
+    private static byte[] buildSyntheticAsmDataTableClass(boolean withStellarAtomicRef) {
+        String owner = "net/minecraftforge/fml/common/discovery/ASMDataTable";
+        String modContainer = "net/minecraftforge/fml/common/ModContainer";
+        String setMultimap = "com/google/common/collect/SetMultimap";
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        cw.visit(V17, ACC_PUBLIC, owner, null, "java/lang/Object", null);
+        cw.visitField(ACC_PRIVATE, "containerAnnotationData", "Ljava/util/Map;", null, null);
+        cw.visitField(ACC_PUBLIC, "builds", "I", null, null);
+        if (withStellarAtomicRef) {
+            cw.visitField(
+                    ACC_PRIVATE | ACC_FINAL,
+                    "stellar_core$atomicRef",
+                    "Ljava/util/concurrent/atomic/AtomicReference;",
+                    null,
+                    null);
+        }
+
+        var ctor = cw.visitMethod(ACC_PUBLIC, "<init>", "()V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(ALOAD, 0);
+        ctor.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitInsn(RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+
+        var m = cw.visitMethod(
+                ACC_PUBLIC, "getAnnotationsFor", "(L" + modContainer + ";)L" + setMultimap + ";", null, null);
+        m.visitCode();
+        Label alreadyBuilt = new Label();
+        m.visitVarInsn(ALOAD, 0);
+        m.visitFieldInsn(GETFIELD, owner, "containerAnnotationData", "Ljava/util/Map;");
+        m.visitJumpInsn(IFNONNULL, alreadyBuilt);
+        m.visitVarInsn(ALOAD, 0);
+        m.visitInsn(DUP);
+        m.visitFieldInsn(GETFIELD, owner, "builds", "I");
+        m.visitInsn(ICONST_1);
+        m.visitInsn(IADD);
+        m.visitFieldInsn(PUTFIELD, owner, "builds", "I");
+        m.visitVarInsn(ALOAD, 0);
+        m.visitTypeInsn(NEW, "java/util/HashMap");
+        m.visitInsn(DUP);
+        m.visitMethodInsn(INVOKESPECIAL, "java/util/HashMap", "<init>", "()V", false);
+        m.visitFieldInsn(PUTFIELD, owner, "containerAnnotationData", "Ljava/util/Map;");
+        m.visitLabel(alreadyBuilt);
+        m.visitVarInsn(ALOAD, 0);
+        m.visitFieldInsn(GETFIELD, owner, "containerAnnotationData", "Ljava/util/Map;");
+        m.visitVarInsn(ALOAD, 1);
+        m.visitMethodInsn(INVOKEINTERFACE, "java/util/Map", "get", "(Ljava/lang/Object;)Ljava/lang/Object;", true);
+        m.visitTypeInsn(CHECKCAST, setMultimap);
+        m.visitInsn(ARETURN);
+        m.visitMaxs(0, 0);
+        m.visitEnd();
+
+        cw.visitEnd();
+        return cw.toByteArray();
+    }
+
+    private static byte[] buildSyntheticClassInfoInterfaceMethodClass() {
+        String superOwner = "org/spongepowered/asm/mixin/transformer/ClassInfo$Method";
+        String owner = "org/spongepowered/asm/mixin/transformer/ClassInfo$InterfaceMethod";
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        cw.visit(V17, ACC_PUBLIC, owner, null, superOwner, null);
+        var ctor = cw.visitMethod(ACC_PUBLIC, "<init>", "(Ljava/util/List;)V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(ALOAD, 0);
+        ctor.visitVarInsn(ALOAD, 1);
+        ctor.visitMethodInsn(INVOKESPECIAL, superOwner, "<init>", "(Ljava/util/List;)V", false);
+        ctor.visitInsn(RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+        cw.visitEnd();
+        return cw.toByteArray();
+    }
+
+    private static byte[] buildSyntheticClassInfoMethodClass() {
+        String owner = "org/spongepowered/asm/mixin/transformer/ClassInfo$Method";
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        cw.visit(V17, ACC_PUBLIC, owner, null, "java/lang/Object", null);
+        cw.visitField(ACC_PRIVATE | ACC_FINAL, "frames", "Ljava/util/List;", null, null);
+        var ctor = cw.visitMethod(ACC_PUBLIC, "<init>", "(Ljava/util/List;)V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(ALOAD, 0);
+        ctor.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitVarInsn(ALOAD, 0);
+        ctor.visitVarInsn(ALOAD, 1);
+        ctor.visitFieldInsn(PUTFIELD, owner, "frames", "Ljava/util/List;");
+        ctor.visitInsn(RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+        cw.visitEnd();
+        return cw.toByteArray();
+    }
+
+    private static byte[] buildSyntheticClassInfoClass() {
+        String owner = "org/spongepowered/asm/mixin/transformer/ClassInfo";
+        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
+        cw.visit(V17, ACC_PUBLIC | ACC_FINAL, owner, null, "java/lang/Object", null);
+        cw.visitField(ACC_PRIVATE | ACC_STATIC | ACC_FINAL, "cache", "Ljava/util/Map;", null, null);
+        cw.visitField(ACC_PRIVATE | ACC_STATIC | ACC_FINAL, "OBJECT", "L" + owner + ";", null, null);
+        cw.visitField(ACC_PRIVATE | ACC_FINAL, "isMixin", "Z", null, null);
+        cw.visitField(ACC_PRIVATE | ACC_FINAL, "mixins", "Ljava/util/Set;", null, null);
+        cw.visitField(ACC_PRIVATE, "appliedMixins", "Ljava/util/Set;", null, null);
+        cw.visitField(ACC_PRIVATE | ACC_FINAL, "methods", "Ljava/util/Set;", null, null);
+        cw.visitField(ACC_PRIVATE | ACC_FINAL, "initialisers", "Ljava/util/Set;", null, null);
+
+        var ctor = cw.visitMethod(
+                ACC_PUBLIC, "<init>", "(ZLjava/util/Set;Ljava/util/Set;Ljava/util/Set;)V", null, null);
+        ctor.visitCode();
+        ctor.visitVarInsn(ALOAD, 0);
+        ctor.visitMethodInsn(INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        ctor.visitVarInsn(ALOAD, 0);
+        ctor.visitVarInsn(ILOAD, 1);
+        ctor.visitFieldInsn(PUTFIELD, owner, "isMixin", "Z");
+        ctor.visitVarInsn(ALOAD, 0);
+        ctor.visitVarInsn(ALOAD, 2);
+        ctor.visitFieldInsn(PUTFIELD, owner, "mixins", "Ljava/util/Set;");
+        ctor.visitVarInsn(ALOAD, 0);
+        ctor.visitVarInsn(ALOAD, 3);
+        ctor.visitFieldInsn(PUTFIELD, owner, "appliedMixins", "Ljava/util/Set;");
+        ctor.visitVarInsn(ALOAD, 0);
+        ctor.visitVarInsn(ALOAD, 4);
+        ctor.visitFieldInsn(PUTFIELD, owner, "methods", "Ljava/util/Set;");
+        ctor.visitVarInsn(ALOAD, 0);
+        ctor.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "emptySet", "()Ljava/util/Set;", false);
+        ctor.visitFieldInsn(PUTFIELD, owner, "initialisers", "Ljava/util/Set;");
+        ctor.visitInsn(RETURN);
+        ctor.visitMaxs(0, 0);
+        ctor.visitEnd();
+
+        var inv = cw.visitMethod(
+                ACC_PRIVATE | ACC_STATIC, "invalidateReferences", "(L" + owner + ";Ljava/lang/String;)V", null, null);
+        inv.visitCode();
+        inv.visitInsn(RETURN);
+        inv.visitMaxs(0, 0);
+        inv.visitEnd();
+
+        var clinit = cw.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null);
+        clinit.visitCode();
+        clinit.visitTypeInsn(NEW, "java/util/HashMap");
+        clinit.visitInsn(DUP);
+        clinit.visitMethodInsn(INVOKESPECIAL, "java/util/HashMap", "<init>", "()V", false);
+        clinit.visitFieldInsn(PUTSTATIC, owner, "cache", "Ljava/util/Map;");
+        clinit.visitTypeInsn(NEW, owner);
+        clinit.visitInsn(DUP);
+        clinit.visitInsn(ICONST_0);
+        clinit.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "emptySet", "()Ljava/util/Set;", false);
+        clinit.visitInsn(ACONST_NULL);
+        clinit.visitMethodInsn(INVOKESTATIC, "java/util/Collections", "emptySet", "()Ljava/util/Set;", false);
+        clinit.visitMethodInsn(
+                INVOKESPECIAL, owner, "<init>", "(ZLjava/util/Set;Ljava/util/Set;Ljava/util/Set;)V", false);
+        clinit.visitFieldInsn(PUTSTATIC, owner, "OBJECT", "L" + owner + ";");
+        clinit.visitFieldInsn(GETSTATIC, owner, "cache", "Ljava/util/Map;");
+        clinit.visitLdcInsn("java/lang/Object");
+        clinit.visitFieldInsn(GETSTATIC, owner, "OBJECT", "L" + owner + ";");
+        clinit.visitMethodInsn(
+                INVOKEINTERFACE, "java/util/Map", "put", "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;", true);
+        clinit.visitInsn(POP);
+        clinit.visitInsn(RETURN);
+        clinit.visitMaxs(0, 0);
+        clinit.visitEnd();
+
         cw.visitEnd();
         return cw.toByteArray();
     }

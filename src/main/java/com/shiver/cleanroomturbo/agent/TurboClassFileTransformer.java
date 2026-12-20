@@ -4,10 +4,12 @@ import com.shiver.cleanroomturbo.patch.ClassPatcher;
 import com.shiver.cleanroomturbo.patch.classloader.ActualClassLoaderPatcher;
 import com.shiver.cleanroomturbo.patch.classloader.FoundationBytecodeProviderPatcher;
 import com.shiver.cleanroomturbo.patch.discovery.ModDiscoveryPatcher;
+import com.shiver.cleanroomturbo.patch.forge.AsmDataTablePatcher;
 import com.shiver.cleanroomturbo.patch.forge.ConfigurationPatcher;
 import com.shiver.cleanroomturbo.patch.forge.EventBusPatcher;
 import com.shiver.cleanroomturbo.patch.forge.ForgeRegistryPatcher;
 import com.shiver.cleanroomturbo.patch.forge.LoadContextPatcher;
+import com.shiver.cleanroomturbo.patch.mixin.ClassInfoPatcher;
 import com.shiver.cleanroomturbo.patch.mixin.CleanroomUtilPatcher;
 import com.shiver.cleanroomturbo.patch.mixin.MixinInfoStatePatcher;
 import com.shiver.cleanroomturbo.patch.mixin.MixinProcessorPatcher;
@@ -54,6 +56,7 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
             new MixinProcessorPatcher(),
             new ReferenceMapperPatcher(),
             new MixinInfoStatePatcher(),
+            new ClassInfoPatcher(),
             new FoundationBytecodeProviderPatcher(),
             new SoundTransformerPatcher(),
             new AccessTransformerPatcher(),
@@ -73,6 +76,7 @@ public final class TurboClassFileTransformer implements ClassFileTransformer {
             new LoadContextPatcher.LoadControllerPatcher(),
             new LoadContextPatcher.LoaderPatcher(),
             new LoadContextPatcher.ContextSetterListenerPatcher(),
+            new AsmDataTablePatcher(),
             new ForgeRegistryPatcher(),
             new ResourcePackPatcher.FallbackResourceManagerPatcher(),
             new ResourcePackPatcher.AbstractResourcePackPatcher(),

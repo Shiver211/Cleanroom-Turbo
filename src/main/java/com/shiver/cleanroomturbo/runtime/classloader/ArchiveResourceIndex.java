@@ -9,7 +9,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.ref.SoftReference;
 import java.lang.ref.WeakReference;
+import java.net.JarURLConnection;
 import java.net.MalformedURLException;
 import java.net.URI;
 import java.net.URL;
@@ -39,7 +41,6 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Function;
@@ -108,6 +109,7 @@ public final class ArchiveResourceIndex {
     private final ConcurrentLinkedQueue<CachedClass> preVerifiedEntries = new ConcurrentLinkedQueue<>();
     private final AtomicLong preVerifiedSignedBytes = new AtomicLong();
     private volatile boolean signedPreloadCancelled;
+    private volatile boolean startupCachesReleased;
 
     public record PreloadStats(long classes, long bytes, long millis, long passes) {}
 
@@ -137,6 +139,51 @@ public final class ArchiveResourceIndex {
             index.preloadArchives.clear();
             index.preloadTarget = null;
             index.releasePreVerifiedSignedClasses();
+        }
+    }
+
+    /**
+     * Releases post-startup class entry caches, duplicate unverified ZipFile handles, and strong
+     * Manifest references while keeping the O(1) directory index and JarFile handles live for rare
+     * lazy classloading after startup.
+     */
+    public static void releaseStartupCaches() {
+        releasePreloadedClasses();
+        int clearedEntries = 0;
+        int softenedManifests = 0;
+        int closedUnverified = 0;
+        long freedRetainedBytes = 0;
+        for (ArchiveResourceIndex index : INSTANCES.values()) {
+            Set<JarSource> uniqueSources = Collections.newSetFromMap(new IdentityHashMap<>());
+            synchronized (index.indexLock) {
+                index.startupCachesReleased = true;
+                freedRetainedBytes += index.retainedClassBytes.getAndSet(0);
+                for (JarSource[] arr : index.dirToSources.values()) {
+                    for (JarSource s : arr) {
+                        uniqueSources.add(s);
+                    }
+                }
+                for (JarSource s : uniqueSources) {
+                    s.startupReleased = true;
+                    s.diskCache = null;
+                }
+            }
+            for (JarSource s : uniqueSources) {
+                clearedEntries += s.classEntries.size();
+                s.classEntries.clear();
+                if (s.closeUnverifiedQuietly()) {
+                    closedUnverified++;
+                }
+                if (s.demoteManifestToSoft()) {
+                    softenedManifests++;
+                }
+            }
+        }
+        if (clearedEntries > 0 || softenedManifests > 0 || closedUnverified > 0 || freedRetainedBytes > 0) {
+            TurboConfig.info("ArchiveResourceIndex post-startup cleanup: clearedEntries=" + clearedEntries
+                    + ", softenedManifests=" + softenedManifests
+                    + ", closedUnverifiedZips=" + closedUnverified
+                    + ", freedRetainedBytes=" + freedRetainedBytes);
         }
     }
 
@@ -171,6 +218,9 @@ public final class ArchiveResourceIndex {
     }
 
     private boolean retainClassBytes(int size) {
+        if (startupCachesReleased) {
+            return false;
+        }
         long total = retainedClassBytes.addAndGet(size);
         if (total > CLASS_BYTES_LIMIT) {
             retainedClassBytes.addAndGet(-size);
@@ -189,18 +239,28 @@ public final class ArchiveResourceIndex {
         public final File file;
         public final JarFile jarFile;
         public final URL jarFileUrl;
+        public final URL jarRootUrl;
         public final String jarUrlPrefix;
         public final String jarSpecPrefix;
         public final boolean isSigned;
 
-        private final AtomicBoolean manifestLoaded = new AtomicBoolean(false);
+        private volatile boolean manifestLoaded;
         private volatile Manifest cachedManifest;
+        private volatile SoftReference<Manifest> softManifest;
+        private volatile boolean manifestSoftened;
+        private volatile boolean manifestAbsent;
         private volatile boolean hasAnySealedEntries;
+        private volatile boolean startupReleased;
         private volatile ZipFile unverifiedZip;
+        private int unverifiedUsers;
+        private boolean unverifiedClosePending;
         private final ConcurrentHashMap<String, CachedClass> classEntries = new ConcurrentHashMap<>();
         private volatile RawClassDiskCache.Archive diskCache;
 
         private RawClassDiskCache.Archive diskCache() {
+            if (startupReleased) {
+                return null;
+            }
             if (diskCache == null && !isSigned) {
                 diskCache = RuntimeDiskCaches.rawArchive(file.toPath(), false);
             }
@@ -208,8 +268,9 @@ public final class ArchiveResourceIndex {
         }
 
         private CachedClass classEntry(String path, ArchiveResourceIndex index) {
-            if (!TurboConfig.isClassBytesCacheEnabled()) {
-                return new CachedClass(jarFile.getJarEntry(path));
+            if (!TurboConfig.isClassBytesCacheEnabled() || index.startupCachesReleased || startupReleased) {
+                JarEntry entry = jarFile.getJarEntry(path);
+                return entry == null ? CachedClass.MISSING : new CachedClass(entry);
             }
             CachedClass cached = classEntries.get(path);
             if (cached != null) {
@@ -219,6 +280,9 @@ public final class ArchiveResourceIndex {
             JarEntry entry = jarFile.getJarEntry(path);
             CachedClass created = entry == null ? CachedClass.MISSING : new CachedClass(entry);
             CachedClass previous = classEntries.putIfAbsent(path, created);
+            if (previous == null && (index.startupCachesReleased || startupReleased)) {
+                classEntries.remove(path, created);
+            }
             return previous != null ? previous : created;
         }
 
@@ -229,38 +293,89 @@ public final class ArchiveResourceIndex {
             this.jarFileUrl = jarFileUrl;
             this.jarSpecPrefix = jarFileUrl.toExternalForm() + "!/";
             this.jarUrlPrefix = "jar:" + this.jarSpecPrefix;
+            URL rootUrl;
+            try {
+                rootUrl = new URL("jar", "", -1, this.jarSpecPrefix);
+            } catch (MalformedURLException ignored) {
+                rootUrl = jarFileUrl;
+            }
+            this.jarRootUrl = rootUrl;
             this.isSigned = isSigned;
         }
 
         JarSource(int order, File file, JarFile jarFile, URL jarFileUrl, boolean isSigned, Manifest preloaded) {
             this(order, file, jarFile, jarFileUrl, isSigned);
             this.cachedManifest = preloaded;
+            this.manifestAbsent = preloaded == null;
             this.hasAnySealedEntries = detectSealed(preloaded);
-            this.manifestLoaded.set(true);
+            this.manifestLoaded = true;
         }
 
         public Manifest getManifestCached() {
-            if (!manifestLoaded.get()) {
-                synchronized (this) {
-                    if (!manifestLoaded.get()) {
-                        try {
-                            Manifest mf = jarFile.getManifest();
-                            this.cachedManifest = mf;
-                            this.hasAnySealedEntries = detectSealed(mf);
-                        } catch (IOException ignored) {
-                            this.cachedManifest = null;
-                            this.hasAnySealedEntries = false;
-                        } finally {
-                            manifestLoaded.set(true);
-                        }
-                    }
-                }
+            Manifest mf = this.cachedManifest;
+            if (mf != null) {
+                return mf;
             }
-            return cachedManifest;
+            if (this.manifestAbsent) {
+                return null;
+            }
+            SoftReference<Manifest> ref = this.softManifest;
+            mf = ref != null ? ref.get() : null;
+            if (mf != null) {
+                return mf;
+            }
+            synchronized (this) {
+                mf = this.cachedManifest;
+                if (mf != null) {
+                    return mf;
+                }
+                if (this.manifestAbsent) {
+                    return null;
+                }
+                ref = this.softManifest;
+                mf = ref != null ? ref.get() : null;
+                if (mf != null) {
+                    return mf;
+                }
+                try {
+                    mf = jarFile.getManifest();
+                } catch (IOException ignored) {
+                    mf = null;
+                }
+                this.manifestAbsent = mf == null;
+                this.hasAnySealedEntries = detectSealed(mf);
+                if (mf != null) {
+                    if (this.manifestSoftened) {
+                        this.softManifest = new SoftReference<>(mf);
+                    } else {
+                        this.cachedManifest = mf;
+                    }
+                } else {
+                    this.cachedManifest = null;
+                    this.softManifest = null;
+                }
+                this.manifestLoaded = true;
+                return mf;
+            }
+        }
+
+        boolean demoteManifestToSoft() {
+            synchronized (this) {
+                manifestSoftened = true;
+                Manifest strong = this.cachedManifest;
+                if (strong != null) {
+                    this.softManifest = new SoftReference<>(strong);
+                    this.cachedManifest = null;
+                    return true;
+                }
+                return false;
+            }
         }
 
         public boolean hasAnySealed() {
-            getManifestCached();
+            if (!manifestLoaded) {
+                getManifestCached();
+            }
             return hasAnySealedEntries;
         }
 
@@ -285,37 +400,111 @@ public final class ArchiveResourceIndex {
         }
 
         /**
-         * Opens an entry stream without running {@code JarVerifier} signature hashing.
-         * Used only by {@code getClassBytes} / raw header inspection paths that never consume {@code CodeSigner[]}.
+         * Reads an entry without running {@code JarVerifier} signature hashing.
+         * Uses ref-counted borrowing on {@code unverifiedZip} so {@link #closeUnverifiedQuietly()}
+         * never closes a {@link ZipFile} underneath an in-flight reader.
          */
-        InputStream openUnverifiedStream(JarEntry entry) throws IOException {
-            if (!isSigned) {
-                return jarFile.getInputStream(entry);
-            }
-            ZipFile zf = this.unverifiedZip;
+        byte[] readUnverifiedBytes(JarEntry entry) throws IOException {
+            ZipFile zf = acquireUnverifiedZip();
             if (zf == null) {
-                synchronized (this) {
-                    zf = this.unverifiedZip;
-                    if (zf == null) {
-                        zf = new ZipFile(this.file);
-                        this.unverifiedZip = zf;
+                return readFromJarOrTempUnverified(entry);
+            }
+            try {
+                ZipEntry ze = zf.getEntry(entry.getRealName());
+                if (ze != null) {
+                    try (InputStream in = zf.getInputStream(ze)) {
+                        return readStreamFully(in, ze.getSize());
+                    }
+                }
+            } finally {
+                releaseUnverifiedZip();
+            }
+            return readFromJarOrTempUnverified(entry);
+        }
+
+        private byte[] readFromJarOrTempUnverified(JarEntry entry) throws IOException {
+            try (InputStream in = jarFile.getInputStream(entry)) {
+                return readStreamFully(in, entry.getSize());
+            } catch (SecurityException e) {
+                if (!isSigned) {
+                    throw e;
+                }
+                try (ZipFile temp = new ZipFile(this.file)) {
+                    ZipEntry ze = temp.getEntry(entry.getRealName());
+                    if (ze == null) {
+                        throw e;
+                    }
+                    try (InputStream in = temp.getInputStream(ze)) {
+                        return readStreamFully(in, ze.getSize());
                     }
                 }
             }
-            ZipEntry ze = zf.getEntry(entry.getRealName());
-            return ze != null ? zf.getInputStream(ze) : jarFile.getInputStream(entry);
         }
 
-        void closeUnverifiedQuietly() {
-            ZipFile zf = this.unverifiedZip;
-            if (zf != null) {
-                this.unverifiedZip = null;
+        private ZipFile acquireUnverifiedZip() throws IOException {
+            if (!isSigned || startupReleased) {
+                return null;
+            }
+            synchronized (this) {
+                if (startupReleased || unverifiedClosePending) {
+                    return null;
+                }
+                ZipFile zf = this.unverifiedZip;
+                if (zf == null) {
+                    zf = new ZipFile(this.file);
+                    this.unverifiedZip = zf;
+                }
+                this.unverifiedUsers++;
+                return zf;
+            }
+        }
+
+        private void releaseUnverifiedZip() {
+            ZipFile toClose = null;
+            synchronized (this) {
+                if (this.unverifiedUsers > 0) {
+                    this.unverifiedUsers--;
+                }
+                if (this.unverifiedUsers == 0 && this.unverifiedClosePending) {
+                    toClose = this.unverifiedZip;
+                    this.unverifiedZip = null;
+                    this.unverifiedClosePending = false;
+                }
+            }
+            if (toClose != null) {
                 try {
-                    zf.close();
+                    toClose.close();
                 } catch (IOException ignored) {
                     // ignore
                 }
             }
+        }
+
+        boolean closeUnverifiedQuietly() {
+            ZipFile toClose = null;
+            boolean hadZip;
+            synchronized (this) {
+                hadZip = this.unverifiedZip != null;
+                if (!hadZip) {
+                    this.unverifiedClosePending = false;
+                    return false;
+                }
+                if (this.unverifiedUsers == 0) {
+                    toClose = this.unverifiedZip;
+                    this.unverifiedZip = null;
+                    this.unverifiedClosePending = false;
+                } else {
+                    this.unverifiedClosePending = true;
+                }
+            }
+            if (toClose != null) {
+                try {
+                    toClose.close();
+                } catch (IOException ignored) {
+                    // ignore
+                }
+            }
+            return hadZip;
         }
     }
 
@@ -380,9 +569,12 @@ public final class ArchiveResourceIndex {
                 index.classByteHits.increment();
             } else {
                 index.classReads.increment();
-                try (InputStream in =
-                        verify ? source.jarFile.getInputStream(entry) : source.openUnverifiedStream(entry)) {
-                    bytes = readStreamFully(in, entry.getSize());
+                if (verify) {
+                    try (InputStream in = source.jarFile.getInputStream(entry)) {
+                        bytes = readStreamFully(in, entry.getSize());
+                    }
+                } else {
+                    bytes = source.readUnverifiedBytes(entry);
                 }
                 if (disk != null) {
                     disk.record(entry.getRealName(), bytes);
@@ -545,6 +737,30 @@ public final class ArchiveResourceIndex {
             return null;
         }
         return new StubURLConnection(resolved.codeSourceUrl);
+    }
+
+    /**
+     * Canonicalizes a class {@link CodeSource} location URL to its enclosing JAR root URL
+     * ({@code jar:<jarFileURL>!/}) instead of a per-class {@code jar:<jarFileURL>!/pkg/Foo.class}
+     * entry URL. Preserving the {@code jar:} protocol and {@code file:...!/} path keeps Forge's
+     * {@code FMLSanityChecker} and similar callers working while letting {@code SecureClassLoader}
+     * reuse one {@code ProtectionDomain} per JAR instead of one per class.
+     */
+    public static URL codeSourceUrl(URLConnection connection) {
+        if (connection == null) {
+            return null;
+        }
+        if (connection instanceof JarURLConnection jarConn) {
+            URL jarUrl = jarConn.getJarFileURL();
+            if (jarUrl != null) {
+                try {
+                    return new URL("jar", "", -1, jarUrl.toExternalForm() + "!/");
+                } catch (MalformedURLException ignored) {
+                    return connection.getURL();
+                }
+            }
+        }
+        return connection.getURL();
     }
 
     private static final class StubURLConnection extends URLConnection {
@@ -1153,8 +1369,7 @@ public final class ArchiveResourceIndex {
             if (cached == null && resourceCache != null && bytes != null) {
                 resourceCache.putIfAbsent(untransformedName, bytes);
             }
-            URL entryUrl = hit.dir.createEntryUrl(cleanPath);
-            return new ResolvedClassBytes(bytes, entryUrl, hit.dir.dirUrl, null, false, hit.dir.dir.getName(), null);
+            return new ResolvedClassBytes(bytes, hit.dir.dirUrl, hit.dir.dirUrl, null, false, hit.dir.dir.getName(), null);
         }
         if (hit.jar != null) {
             JarSource bestJar = hit.jar;
@@ -1168,7 +1383,7 @@ public final class ArchiveResourceIndex {
                 boolean wantSigners = needMetadata && bestJar.isSigned;
                 if (hit.classEntry != null) {
                     VerifiedBytesSnapshot snapshot = hit.classEntry.bytesAndSignersCopy(
-                            index, bestJar, bestJar.isSigned, resourceCache == null, wantSigners);
+                            index, bestJar, bestJar.isSigned, resourceCache == null && !index.startupCachesReleased, wantSigners);
                     bytes = snapshot.bytes();
                     signers = snapshot.signers();
                 } else {
@@ -1191,9 +1406,7 @@ public final class ArchiveResourceIndex {
             }
             return new ResolvedClassBytes(
                     bytes,
-                    hit.classEntry != null
-                            ? hit.classEntry.entryUrl(bestJar)
-                            : bestJar.createEntryUrl(bestEntry.getRealName()),
+                    bestJar.jarRootUrl,
                     bestJar.jarFileUrl,
                     manifest,
                     hasSealed,
@@ -1231,7 +1444,7 @@ public final class ArchiveResourceIndex {
         if (hit.jar != null) {
             try {
                 return hit.classEntry.bytesCopy(index, hit.jar, false, true);
-            } catch (IOException ignored) {
+            } catch (IOException | SecurityException ignored) {
                 return null;
             }
         }
@@ -1254,7 +1467,7 @@ public final class ArchiveResourceIndex {
                         Files.readAllBytes(new File(hit.dir.dir, internalName + ".class").toPath()));
             }
             return hit.jar == null ? null : hit.classEntry.headerCopy(index, hit.jar);
-        } catch (IOException ignored) {
+        } catch (IOException | SecurityException ignored) {
             return null;
         }
     }
@@ -1652,6 +1865,10 @@ public final class ArchiveResourceIndex {
                 int ord = nextAssignedOrder++;
                 JarSource src =
                         new JarSource(ord, slot.file, slot.jarFile, slot.canonicalUrl, slot.signed, slot.manifest);
+                if (this.startupCachesReleased) {
+                    src.startupReleased = true;
+                    src.demoteManifestToSoft();
+                }
                 out.add(new IndexedJarBatch(src, slot.dirs));
                 for (URL depUrl : depUrls) {
                     String depKey = urlToKey(depUrl);
